@@ -1,0 +1,1754 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amsthm,amssymb,mathtools}
+\IfFileExists{newtxtext.sty}{\usepackage{newtxtext,newtxmath}}{\usepackage{mathptmx}}
+\usepackage{bm}
+\usepackage{booktabs,array,multirow}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage[font=small,skip=6pt]{caption}
+\usepackage[authoryear,round]{natbib}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage[colorlinks=true,linkcolor=red!45!black,citecolor=red!45!black,urlcolor=red!45!black]{hyperref}
+\usepackage{microtype}
+\setlength{\emergencystretch}{2em}
+
+\definecolor{maroon}{RGB}{80,0,0}
+\newcommand{\ket}[1]{\left|#1\right\rangle}
+\newcommand{\bra}[1]{\left\langle#1\right|}
+\newcommand{\diag}{\operatorname{diag}}
+\newcommand{\sgn}{\operatorname{sign}}
+\newcommand{\ind}{\mathbf{1}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Var}{\operatorname{Var}}
+\newcommand{\tr}{\operatorname{tr}}
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{remark}{Remark}
+
+\tikzset{wire/.style={draw=black!75,line width=.65pt},
+ gate/.style={draw=maroon,fill=white,rounded corners=1pt,minimum height=7mm,inner xsep=5pt,font=\small,align=center},
+ multi/.style={gate,fill=maroon!5},
+ labelc/.style={font=\small,align=center}}
+
+\title{\textbf{Signal In, Denoised Signal Out:\\
+Quantum Wavelet Hard Thresholding\\
+with a Data-Generated Kraus Mask}}
+% TODO: complete the author list and affiliations.
+\author{Brani Vidakovic\\[2pt]
+\small Department of Statistics, Texas A\&M University}
+\date{Draft QThresh10, December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Wavelet shrinkage acts coordinatewise on transform coefficients.  Under
+amplitude encoding those coefficients are the amplitudes of a single quantum
+state, so any rule that depends on their magnitudes is nonlinear in that
+state.  We show that hard thresholding with a data-estimated threshold can be
+carried out entirely inside a quantum circuit.  The noisy signal enters as a
+reusable state-preparation unitary and the denoised signal leaves as a
+heralded quantum state; no coefficient, noise estimate, threshold or
+keep/kill decision is measured or supplied classically.  The mask uses the
+normalized loader alone, and the data norm $\|y\|_2$ is needed only to
+express a classical readout in the units of the data.  The construction rests
+on a Hermitian, involutory threshold block that uses one loading call and one
+inverse loading call.  Its diagonal is the signed gap
+$(|a_i|^2-\kappa_{\ell(i)}p_F)/L$ between a normalized coefficient energy
+and a cutoff proportional to the finest-band energy $p_F$.  The level
+constants $\kappa_\ell$ give a global threshold or levelwise thresholds at
+the same cost per block.  A data-independent sign
+polynomial, applied by quantum singular value transformation, turns the block
+into a Kraus mask.  We prove that among masks that depend on a coefficient
+through its ratio to the estimated threshold, hard thresholding is the only
+one that is a function of this single comparison; this is why smooth
+shrinkage rules do not admit the same construction.  We also prove that no
+fixed instrument acting on one copy of the state realizes the rule, bound the
+reconstruction error, and give an unbiased signed readout with explicit
+variance.  The circuit uses $2\log_2N+5$ logical qubits.  The polynomial
+degree grows like $N/\log N$ for a fixed relative transition band, a factor
+of order $\sqrt{N/\log N}$ above a variant that imports the noise level and
+the data norm.  A degree-five Aer check at $N=8$ verifies the loader-only success
+vector. Paired experiments at $N=1024$ compare global and levelwise
+cutoffs with the finest-band energy (maximum-likelihood) estimate of the
+noise level that the circuit computes.  They evaluate the hard targets and
+the classically compiled success masks with signed Aer readout, and the
+levelwise hard rule lowers RMSE for Doppler, Blocks and Bumps and raises it for HeaviSine.  The energy
+estimate matches the median absolute deviation when the finest band is
+noise-dominated.  When that band carries signal it inflates the threshold,
+and the median absolute deviation, which needs an additional coherent
+circuit that we specify, recovers most of the loss.
+\end{abstract}
+
+\noindent\textbf{Keywords:} wavelet shrinkage; global and levelwise
+thresholds; amplitude encoding; quantum singular value transformation; Kraus
+operators; block encoding; quantum signal processing.
+
+%=====================================================================
+\section{Introduction}
+
+Wavelet shrinkage estimates a function from noisy samples by transforming the
+data, shrinking or discarding small coefficients, and transforming back
+\citep{DJ1994,Donoho1995,Vidakovic1999}.  Its most widely used form,
+universal hard thresholding, keeps a coefficient $d_i$ only when
+$|d_i|>\widehat\sigma\sqrt{2\log N}$, with $\widehat\sigma$ estimated from
+the finest detail band.  Many refinements change only the threshold: smaller
+constants, minimax and levelwise thresholds, SURE
+\citep{DonohoJohnstone1995} and Bayesian rules \citep{ASS1998,Vidakovic1998}.
+Others change the shape of the rule, replacing the keep-or-kill decision by
+soft thresholding \citep{Donoho1995}, firm shrinkage \citep{GaoBruce1997}, the
+nonnegative garrote \citep{Gao1998} or a posterior mean.  In every case the
+procedure is linear apart from one step: a coordinatewise decision whose
+threshold is itself computed from the data.
+
+\paragraph{Quantum wavelet transforms.}  The linear part has a long quantum
+history.  \citet{Hoyer1997} and \citet{FijanyWilliams1998} showed that the
+Haar and Daubechies-4 transforms of a vector of length $N=2^n$ can be carried
+out on $n$ qubits with a number of gates polynomial in $n$.  The one-level
+transform factors into a small kernel acting on the least significant qubit
+and a perfect-shuffle permutation, which is a cheap permutation of qubits; the
+pyramid algorithm repeats this step on ever smaller registers, conditioned on
+the remaining qubits.  \citet{Klappenecker1999} extended the construction to
+wavelet packets.  Later work covers multilevel and multidimensional transforms
+\citep{LiEtAl2018}, gives a uniform construction for arbitrary orthogonal
+wavelets based on a linear combination of unitaries
+\citep{BagherimehrabAspuruGuzik2024}, and treats the undecimated
+(nondecimated) transform \citep{Nakahira2021,Vidakovic2025QNDWT}.  For a
+filter of fixed length the cost is polylogarithmic in $N$.  In this paper the
+transform enters only through the loader $V_y=WA_y$ of
+Section~\ref{sec:problem}, and every result holds for any orthogonal or
+unitary $W$; the wavelet circuit is therefore never the bottleneck, and its
+cost is negligible next to the loader and the sign polynomial
+(Section~\ref{sec:resources}).
+
+\paragraph{The missing nonlinear step.}  Under amplitude encoding the wavelet
+coefficients are the amplitudes of one state.  This makes the linear part of
+shrinkage natural on a quantum device and the nonlinear part difficult: no
+register holds an individual coefficient, so the coordinatewise decision
+cannot be evaluated by reversible arithmetic.  Three routes have been used or
+are available.  The first measures: estimate the coefficients by repeated
+sampling, threshold them classically and, if needed, reload the result.  The
+number of samples grows linearly with $N$, signs are lost unless an
+interference reference is added, and the output is classical, so the quantum
+transform serves only as a sampler.  The second imports the shrinkage:
+\citet{Vidakovic2025} realizes a \emph{given} attenuation vector as a
+completely positive trace-preserving (CPTP) map with diagonal Kraus
+operators, with the attenuation factors computed classically.  The third
+generates the attenuation inside the circuit as a function of each amplitude,
+as the coherent BAMS construction does \citep{FullQBAMS2026}; to turn an
+amplitude into a coefficient in units of the noise, it must import the noise
+level, the data norm and the prior hyperparameters.  In each route some
+data-dependent quantity crosses from the classical side.
+
+\paragraph{Signal in, denoised signal out.}  This paper gives a construction
+with a stricter input/output contract.  The input is a unitary $A_y$ that
+prepares the normalized data state, callable repeatedly together with its
+inverse and controlled versions.  The output is a heralded quantum state
+proportional to the denoised signal, together with an optional unbiased
+signed classical readout.  Classical side information consists solely of
+constants fixed before the data are seen, namely the transform, the threshold
+constants and the polynomial design; the norm $\|y\|_2$ is used only to
+convert a classical readout back to the units of the data, and the denoising
+itself never uses it.  The rule realized is hard thresholding with a
+threshold estimated from the same data.
+
+\paragraph{Why hard thresholding.}  This choice is not a matter of
+convenience.  Once the noise level is estimated from the same state, the
+decision for coordinate $i$ involves two data-dependent quantities, the
+coefficient energy $|a_i|^2$ and the finest-band energy $p_F$, while one
+block-encoded operator delivers one number per coordinate.  Hard thresholding
+needs only the \emph{sign} of the difference $|a_i|^2-\kappa p_F$, and that
+difference is exactly what a single loader pair can write into a block
+encoding (Proposition~\ref{prop:block}).  Soft thresholding, firm shrinkage,
+the nonnegative garrote and Bayesian posterior means depend instead on the
+\emph{ratio} of the two quantities, and Proposition~\ref{prop:unique} shows
+that a step is the only function of the ratio that is also a function of the
+difference.  Smoothness itself is not the obstacle: a kink is cheaper to
+approximate by a polynomial than a jump.  The obstacle is the argument.  A
+smooth rule needs a quotient of two encoded quantities, which calls for a
+bivariate functional calculus, a coherent division after amplitude estimation,
+or the import of $\sigma$ and $\|y\|_2$, which is exactly the classical input
+the contract excludes (Section~\ref{sec:smooth}).
+
+The main tools are \emph{block encodings}, which
+place an operator in a corner of a larger unitary, and \emph{quantum
+singular value transformation} (QSVT), which applies a chosen polynomial to
+the eigenvalues of a block-encoded operator
+\citep{GSLW2019,LowChuang2019,Martyn2021}.  QSVT has been used to transform
+amplitudes nonlinearly \citep{Guo2024,RattewRebentrost2023}; there the
+function is applied to each amplitude against a fixed scale.  The novelty
+here is that the comparison encoded in the block contains its own
+data-dependent cutoff.
+
+\paragraph{Quantum notions used in this paper.}  For readers trained in
+statistics, a few translations suffice.  A register of $n$ qubits holds a
+unit vector of length $N=2^n$, called a \emph{state}, and amplitude encoding
+stores the normalized data vector $y/\|y\|_2$ as such a state.  Measuring the
+register returns index $r$ with probability equal to the squared amplitude,
+so one measurement is a single draw from a multinomial distribution whose
+cell probabilities are the squared normalized data.  Individual values and
+their signs are not observed directly.  Circuits act on the whole vector at
+once through unitary (rotation) matrices, which is why linear operations such
+as the wavelet transform are cheap while coordinatewise nonlinear rules are
+not.  Auxiliary qubits, called \emph{ancillas}, play the role of auxiliary
+variables.  Measuring them and keeping only runs with a prescribed outcome is
+called \emph{postselection}; it is the quantum counterpart of the acceptance
+step in rejection sampling, and the success probability is the acceptance
+rate.  The general description of an operation that also records an outcome
+is a \emph{quantum instrument}.  Each outcome is described by a \emph{Kraus
+operator}, which in this paper is a diagonal matrix of attenuation factors,
+much like a shrinkage vector.  Finally, a block encoding places a matrix of
+interest in the upper left corner of a larger unitary, and QSVT applies a
+fixed polynomial to the eigenvalues of that matrix, in the same way that a
+spectral filter acts on the eigenvalues of a covariance matrix.
+
+\paragraph{The algorithm in one paragraph.}  The whole procedure acts on a
+single observed vector $y$.  In wavelet coordinates, a detail coefficient is
+kept when its squared magnitude exceeds a cutoff proportional to the energy
+in the finest band, with a proportionality constant that may depend on the
+resolution level.  The circuit first encodes, for each coordinate $i$, the
+\emph{difference} between these two quantities; this signed difference is the
+number $\beta_i$ below.  It then applies a fixed polynomial that turns the
+difference into a weight near $1$ (keep) or near $0$ (discard).  The inverse
+wavelet transform returns a denoised state, and a small reference branch lets
+repeated measurements recover \emph{signed} signal values.  Everything
+data-dependent enters through one object, the loading unitary $A_y$.
+Sections~\ref{sec:construction}--\ref{sec:readout} build these steps in
+order, and Section~\ref{sec:experiments} tests them.
+
+\paragraph{Contributions.}  This work makes five main contributions.  First,
+it formulates a family of thresholds $\lambda_\ell=\widehat\sigma t_\ell$ with
+data-independent constants $t_\ell$, global or levelwise, whose keep/kill
+rule depends only on the normalized state (Lemma~\ref{lem:scale}).  Second,
+it establishes two structural results: no fixed instrument on one copy of the
+state realizes the rule (Proposition~\ref{prop:nogo}), and hard thresholding is
+the only ratio-type rule that is a function of a single comparison
+(Proposition~\ref{prop:unique}).  Third, it constructs a direct threshold
+block, a Hermitian involution $U_B=V_y^\dagger D_gV_y$ with one loading call
+and one inverse, that block-encodes
+$\diag(|a_i|^2-\kappa_{\ell(i)}p_F-\eta)/L$ for any orthogonal or unitary
+$W$ (Proposition~\ref{prop:block}).  Fourth, it develops a data-generated
+Kraus mask built with a sign polynomial fixed by a design rule before any
+data are seen (Definition~\ref{def:design},
+Propositions~\ref{prop:kraus}--\ref{prop:error}), an unbiased signed readout
+with closed-form variance (Proposition~\ref{prop:readout}), and an explicit
+resource count separating loader calls per execution, repetitions per
+heralded success and readout shots (Section~\ref{sec:resources}).  Finally,
+it provides a small loader-only circuit check and paired Donoho--Johnstone
+experiments comparing global and levelwise cutoffs with the coherent energy
+estimate of the noise level, the robust MAD estimate and signed Aer readout
+(Section~\ref{sec:experiments}).
+
+\paragraph{Scope.}  No computational speedup is claimed for classical input
+data.  Loading $N$ arbitrary values costs $\Theta(N)$ gates in general
+\citep{Mottonen2005,Shende2006}, and recovering all $N$ outputs requires
+sampling \citep{Aaronson2015}.  The contribution is methodological: a
+coherent, end-to-end realization of a data-adaptive statistical rule within
+the amplitude-encoding model, with its costs made explicit.  The construction
+is most relevant when the denoised state is consumed by a downstream quantum
+routine, so that no classical readout is needed, or when the data state is
+produced by an upstream quantum process.
+
+\paragraph{Organization.}  Section~\ref{sec:problem} writes the family of
+thresholding estimators in amplitude coordinates.  Section~\ref{sec:nogo}
+proves the two structural results and explains why smooth shrinkage resists
+the same treatment.  Section~\ref{sec:construction} builds the threshold block
+and the Kraus mask, Section~\ref{sec:readout} the signed readout, and
+Section~\ref{sec:resources} counts resources and the price of self-scaling.
+Section~\ref{sec:experiments} reports the experiments, and
+Section~\ref{sec:discussion} discusses limitations and open questions.
+
+%=====================================================================
+\section{Statistical problem and amplitude coordinates}
+\label{sec:problem}
+
+This section contains no quantum mechanics beyond a change of units.  It
+fixes the family of estimators and then rewrites its keep/kill rule in the
+amplitude coordinates the circuit actually sees.  The fact to carry forward
+is that every threshold in the family becomes a level constant times a single
+data-driven number, $p_F$, shared by all coordinates.
+
+\subsection{Model, estimators, and threshold constants}
+\label{sec:constants}
+
+Observe $y_r=f_r+\varepsilon_r$, $r=0,\ldots,N-1$, with $N=2^n$ and
+$\varepsilon_r\stackrel{\rm iid}{\sim}N(0,\sigma^2)$.  Let $W$ be an
+orthogonal (or unitary) $N\times N$ wavelet transform with $J$ detail levels.
+This includes periodic Haar, Daubechies and Symmlet filters, with the boundary
+convention and coefficient layout fixed as part of $W$ \citep{Daubechies1992}.
+Write $d=Wy$.  Let $C$ index the protected scaling coefficients, which are
+always retained, and $F$ the finest detail band, with $M=|F|$.  For a detail
+index $i$ write $\ell(i)\in\{1,\ldots,J\}$ for its level and $N_\ell$ for the
+number of coefficients at level $\ell$, with $\ell=J$ the finest, so $N_J=M$.
+In the coarse-to-fine layout the finest band is $F=\{N/2,\ldots,N-1\}$ and
+$M=N/2$.  Since $W$ is orthogonal, $d_i$ has noise variance $\sigma^2$.
+Throughout, $\log$ denotes the natural logarithm.
+
+The estimators studied here are hard thresholding rules with the finest-band
+energy estimate of $\sigma^2$ and level thresholds proportional to it:
+\begin{equation}\label{eq:estimator}
+\widehat\sigma^2=\frac1M\sum_{i\in F}|d_i|^2,\qquad
+\lambda_\ell=\widehat\sigma\,t_\ell,\qquad
+\widehat f=W^\dagger\diag(m)\,d,\qquad
+m_i=\begin{cases}1,& i\in C,\\ \ind\{|d_i|>\lambda_{\ell(i)}\},& i\notin C.\end{cases}
+\end{equation}
+The constants $t_\ell\ge0$ are fixed before the data are seen.  The scale
+estimate $\widehat\sigma^2$ is the Gaussian maximum-likelihood estimate (MLE)
+of $\sigma^2$ when the finest-band coefficients are modeled as independent
+zero-mean noise, and it is one scale shared by all levels.  The coherent
+construction uses it because it is a single quadratic functional of the
+state: $\widehat\sigma^2=\|y\|_2^2\,p_F/M$, with $p_F$ the finest-band energy
+of Section~\ref{sec:amp}, enters the threshold block as a shift.  When the
+finest band carries signal, $\widehat\sigma^2$ is biased upward.  Donoho and
+Johnstone recommend the more robust estimate
+$\widehat\sigma_{\rm MAD}={\rm median}_{i\in F}|d_i|/0.6745$ \citep{DJ1994}.
+It is not a quadratic functional, and a coherent version needs an additional
+circuit (Appendix~\ref{app:coherent-mad}).  Section~\ref{sec:experiments}
+runs the circuit rule with $\widehat\sigma$ of \eqref{eq:estimator} and
+reports the MAD alongside it where the two differ notably.
+
+We consider two choices of data-independent constants that enter the circuit
+as fixed rotation angles.  The \emph{global} rule sets $t_\ell=\sqrt{c\log N}$
+for every level; with $c=2$ this is the universal threshold $\sqrt{2\log N}$
+of \citet{DJ1994}, calibrated so that pure noise is removed with high
+probability.  The \emph{levelwise} rule sets $t_\ell=\sqrt{c\log N_\ell}$, so
+that coarser levels, which have fewer coefficients and carry more signal,
+receive lower thresholds while sharing the single noise scale
+$\widehat\sigma$.  Throughout, $c=1.6$ with the natural logarithm, so that
+$\sqrt{1.6\log N}$ lies slightly below the universal threshold
+$\sqrt{2\log N}$, reducing oversmoothing at finite sample sizes
+\citep{DJ1994,DonohoJohnstone1995}.  Any other data-independent constants
+enter the circuit in the same way.  Rules whose threshold depends on the data
+through more than the finest-band energy, such as SURE
+\citep{DonohoJohnstone1995} or empirical Bayes thresholds, are outside the
+family; they would require further coherent computation and are not
+considered here.
+
+\begin{table}[t]
+\centering
+\caption{Threshold constants with $c=1.6$ (natural logarithm) at the sizes of
+Section~\ref{sec:experiments}, with eight protected scaling coefficients.
+The last column is the factor by which the polynomial degree grows relative
+to the global rule, $t_{\rm G}^2/\min_\ell t_\ell^2$
+(Section~\ref{sec:resources}), the minimum taken over the thresholded
+levels.  For comparison, $\sqrt{2\log N}$ is 3.532 at $N=512$ and 3.723 at
+$N=1024$.}
+\label{tab:constants}
+\small
+\begin{tabular}{lcccc}
+\toprule
+Rule & $t_\ell$ & $N$ & smallest $t_\ell$ & degree factor\\
+\midrule
+Global    & $\sqrt{1.6\log N}$      & 512  & 3.159 & 1.00\\
+Levelwise & $\sqrt{1.6\log N_\ell}$ & 512  & 1.824 & 3.00\\
+Global    & $\sqrt{1.6\log N}$      & 1024 & 3.330 & 1.00\\
+Levelwise & $\sqrt{1.6\log N_\ell}$ & 1024 & 1.824 & 3.33\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Amplitude coordinates}
+\label{sec:amp}
+
+Assume $y\ne 0$ and let $A_y$ be a unitary that prepares the normalized
+signal:
+$$
+A_y\ket{0}=\sum_{r=0}^{N-1}\frac{y_r}{\|y\|_2}\ket{r}.
+$$
+The unitary $V_y=WA_y$ therefore prepares the normalized wavelet
+coefficients, $V_y\ket{0}=\sum_{i=0}^{N-1}a_i\ket{i}$, where
+$a_i=d_i/\|y\|_2$.  We call $V_y$ the \emph{loader}: one call writes all $N$
+normalized coefficients into the amplitudes of one state.
+
+The orthogonal projector onto the finest detail band is
+$\Pi_F=\sum_{j\in F}\ket{j}\bra{j}$.  The squared norm of the projected state
+is the fraction of the signal energy in the finest band:
+$$
+p_F=\|\Pi_F V_y\ket{0}\|_2^2
+    =\bra{0}V_y^\dagger\Pi_FV_y\ket{0}
+    =\sum_{j\in F}|a_j|^2.
+$$
+Equivalently, $p_F$ is the probability that a computational-basis
+measurement of $V_y\ket{0}$ returns an index in $F$.  Finally, set
+$$
+\kappa_\ell=\frac{t_\ell^2}{M},\qquad\text{so that }\kappa_\ell=\frac{2\log N}{M}
+\text{ for the universal threshold.}
+$$
+
+\begin{lemma}[Scale invariance]\label{lem:scale}
+For $i\notin C$, the condition $|d_i|>\lambda_{\ell(i)}$ is equivalent to
+$|a_i|^2>\kappa_{\ell(i)}p_F$.  For fixed $W$, $F$, $C$ and constants
+$(t_\ell)$, the mask is determined by the normalized wavelet state
+$V_y\ket{0}$.
+\end{lemma}
+
+\begin{proof}
+Since $d_j=\|y\|_2 a_j$, the squared threshold is
+$\lambda_\ell^2=(t_\ell^2/M)\sum_{j\in F}|d_j|^2=\|y\|_2^2\,\kappa_\ell p_F$.
+Also $|d_i|^2=\|y\|_2^2|a_i|^2$.  Dividing the squared comparison by
+$\|y\|_2^2$ gives the equivalence.  The indices in $C$ are retained by
+definition.
+\end{proof}
+
+In words, the keep/kill decision compares a coefficient's energy $|a_i|^2$
+with one data-driven number, $p_F$, multiplied by a known level constant.
+Set $m_i=1$ for $i\in C$ and $m_i=\ind\{|a_i|^2>\kappa_{\ell(i)}p_F\}$
+otherwise.  The reconstruction in amplitude units is
+\begin{equation}\label{eq:target}
+W^\dagger\operatorname{diag}(m)\,V_y\ket{0}
+=\frac{\widehat f}{\|y\|_2},
+\qquad
+P_{\rm keep}=\sum_i m_i|a_i|^2=\frac{\|\widehat f\|_2^2}{\|y\|_2^2}.
+\end{equation}
+
+Lemma~\ref{lem:scale} fails if the noise level is treated as known: with a
+fixed $\sigma$ the threshold in amplitude units is $\sigma t_\ell/\|y\|_2$,
+which requires $\|y\|_2$.  Estimating $\sigma$ from the same state is what
+makes the rule independent of the data norm.
+
+%=====================================================================
+\section{What one comparison can and cannot do}
+\label{sec:nogo}
+
+This section contains the two structural results and their main consequence.
+The first explains why the circuit must call the data loader many times.  The
+second explains why hard thresholding, among rules of the same type, is the
+one that a single comparison can deliver.  Section~\ref{sec:smooth} then
+explains what goes wrong for smooth shrinkage rules.
+
+\subsection{One copy is not enough}
+
+For a fixed binary mask $m$, the operators $K=\diag(m)$ and $I-K$ define the
+keep and discard branches of a two-outcome quantum instrument.  The rules of
+Section~\ref{sec:problem}, however, use a mask that depends on the input
+state.  The next result shows that this dependence cannot be absorbed into
+any fixed instrument acting on one copy.  The proof exhibits a coefficient
+whose fate must differ between two inputs, although a fixed linear operation
+is bound to treat it the same way in both.
+
+\begin{proposition}[No single-copy instrument]\label{prop:nogo}
+Suppose that there is a detail index $j\notin F\cup C$ and an index $i\in F$
+with $\kappa_{\ell(j)}>0$ and $\kappa_J<1$.  Then there is no completely
+positive, trace-nonincreasing map $\mathcal E$, independent of the data, such
+that for every unit vector $\psi$ in wavelet coordinates,
+$\mathcal E(\psi\psi^\dagger)$ is a positive multiple of
+$K(\psi)\psi\psi^\dagger K(\psi)$ with $K(\psi)=\diag(m(\psi))$ given by
+Lemma~\ref{lem:scale}, the multiple being nonzero whenever $K(\psi)\psi\ne0$.
+For the universal threshold in the standard layout with $M=N/2$ the
+hypotheses hold whenever $N\ge16$; they fail at $N=8$, where $\kappa=1.04$.
+\end{proposition}
+\begin{proof}
+Let $\mathcal E(\omega)=\sum_kM_k\omega M_k^\dagger$.  For $\psi=\ket i$ we
+have $p_F=1$ and $|a_i|^2=1>\kappa_J$, so the output must be proportional to
+$\ket i\!\bra i$.  Hence $\bra jM_k\ket i=0$ for all $k$.  For $\psi=\ket j$
+we have $p_F=0$, so $j$ is kept.  The output is a nonzero multiple of
+$\ket j\!\bra j$, so $c:=\sum_k|\bra jM_k\ket j|^2>0$.  Now let
+$\psi=a_i\ket i+a_j\ket j$ with $0<|a_j|^2<\kappa_{\ell(j)}|a_i|^2$.  Then
+$p_F=|a_i|^2$.  Index $i$ is kept because $|a_i|^2>\kappa_J|a_i|^2$, and
+index $j$ is discarded.  Yet
+$$
+\bra j\mathcal E(\psi\psi^\dagger)\ket j
+=\sum_k|a_i\bra jM_k\ket i+a_j\bra jM_k\ket j|^2=|a_j|^2c>0,
+$$
+which contradicts the requirement that the output be proportional to
+$\ket i\!\bra i$.
+\end{proof}
+
+The proposition is a statement about one unknown copy.  It does not say that
+every coherent algorithm needs many loader calls in some stronger
+complexity-theoretic sense; it says that a fixed instrument on one copy
+cannot realize the rule, so the input model must include $A_y$ as a reusable
+unitary.  The construction below uses it repeatedly within one coherent
+circuit, the same resource that amplitude estimation uses \citep{Brassard2002}.
+
+\subsection{Only a step factors through one comparison}
+
+The second result concerns the form of the rule.  Any rule of the family
+\eqref{eq:estimator}, and more generally any rule that shrinks a coefficient
+according to its size relative to the estimated threshold, has the form
+$m_i=\phi(\varrho_i)$ with
+$$
+\varrho_i=\frac{|d_i|^2}{\lambda_{\ell(i)}^2}=\frac{|a_i|^2}{\kappa_{\ell(i)}p_F}.
+$$
+Soft thresholding has $\phi(\varrho)=(1-\varrho^{-1/2})_+$, the nonnegative
+garrote $\phi(\varrho)=(1-\varrho^{-1})_+$, and hard thresholding
+$\phi(\varrho)=\ind\{\varrho>1\}$.  The threshold block of
+Section~\ref{sec:construction} delivers the \emph{difference}
+$|a_i|^2-\kappa_{\ell(i)}p_F$, not the ratio.
+
+\begin{proposition}[Hard thresholding is the single-comparison rule]
+\label{prop:unique}
+Fix a detail index $i\notin F\cup C$ with $\kappa:=\kappa_{\ell(i)}>0$, and a
+function $\phi:(0,\infty)\to[0,1]$.  Suppose that there is a function $\psi$
+on $\mathbb R$ such that
+$$
+\phi\!\left(\frac{|a_i|^2}{\kappa p_F}\right)=\psi\bigl(|a_i|^2-\kappa p_F\bigr)
+$$
+for every unit vector $a$ with $a_i\ne0$ and $p_F>0$.  Then $\phi$ is
+constant on $(0,1)$ and constant on $(1,\infty)$.  In particular, the only
+nonconstant rules of this type are hard-thresholding rules.
+\end{proposition}
+\begin{proof}
+Write $x=|a_i|^2$ and $q=\kappa p_F$.  Every pair with $x>0$, $p_F>0$ and
+$x+p_F\le1$ arises from some unit vector, by placing mass $x$ on $i$, mass
+$p_F$ on one finest index and the remaining mass on an index outside
+$F\cup\{i\}$, such as a scaling coefficient.  Take $\varrho>1$ and $\beta>0$,
+and set $q=\beta/(\varrho-1)$, $x=\varrho q$.  Then $x-q=\beta$,
+$x/q=\varrho$, and $x+q/\kappa=\beta(\varrho+1/\kappa)/(\varrho-1)\le1$ as
+soon as $\beta\le(\varrho-1)/(\varrho+1/\kappa)$.  Given
+$\varrho_1,\varrho_2>1$, choose $\beta$ below both bounds; then
+$\phi(\varrho_1)=\psi(\beta)=\phi(\varrho_2)$.  For $0<\varrho<1$ take
+$\beta<0$, $q=|\beta|/(1-\varrho)$ and $x=\varrho q$; then $x+q/\kappa\le1$
+for $|\beta|$ small enough, and the same argument shows that $\phi$ is
+constant on $(0,1)$.
+\end{proof}
+
+The argument applies verbatim to any fixed affine combination
+$u|a_i|^2-vq+w$ with $u,v>0$ in place of the difference: a function of one
+such comparison can only be a step in $\varrho$.
+
+\subsection{Why smooth shrinkage resists full coherence}
+\label{sec:smooth}
+
+Write $x_i=|a_i|^2$ and $q=\kappa_{\ell(i)}p_F$, so that every rule of ratio
+type is $m_i=\phi(x_i/q)$.  Soft thresholding, firm shrinkage
+\citep{GaoBruce1997}, the nonnegative garrote, and Bayes rules whose slab
+scale is proportional to $\widehat\sigma$ (posterior means and medians) all
+have $\phi$ nonconstant above the threshold.  By Lemma~\ref{lem:scale} each of
+them is still a function of the normalized state alone, so nothing in the
+statistics rules out a signal-in, signal-out version.  The difficulty is
+computational, and it has a definite source: the rule has two data-dependent
+arguments, while one block encoding delivers one.
+
+\paragraph{One operator, one argument.}  A QSVT circuit applies a univariate
+polynomial to the eigenvalues of one block-encoded Hermitian operator.  The
+loader gives access to two commuting diagonal operators,
+$X=\diag(x_i)$ and $qI$, and the table~\eqref{eq:gtable} can encode any fixed
+combination $uX-vqI+wI$ with one loader pair.  By
+Proposition~\ref{prop:unique}, a function of any such combination is a step in
+$\varrho$.  A concrete instance: soft thresholding gives weight $1/2$ at
+$\varrho=4$ and $2/3$ at $\varrho=9$, but the pairs $(x,q)=(4q,q)$ and
+$(9q',q')$ with $q'=3q/8$ have the same difference $3q$, so any function of the
+difference gives them the same weight.
+
+\paragraph{Bivariate functional calculus.}  Because $X$ and $qI$ commute, the
+operator $\phi(X/q)$ is well defined, and one may try to approximate
+$(x,q)\mapsto\phi(x/q)$ by a bivariate polynomial on $x\in[0,1]$,
+$q\in[\kappa_{\min}p_{\min},\kappa_{\max}]$.  Monomials $x^aq^b$ come from
+products of block encodings and polynomials from linear combinations of
+unitaries, but each product multiplies subnormalizations and each
+combination divides by the $\ell_1$ norm of its coefficients, so the success
+probability decays with the size of the expansion.  Multivariable quantum
+signal processing \citep{RossiChuang2022} avoids part of this overhead, but
+which bivariate polynomials it can realize is not fully characterized.  The
+degree does not improve either: $\phi(x/q)$ changes on the scale $q$ in $x$,
+so its degree in $x$ is of order $1/(\kappa_{\min}p_{\min})$, the same order
+as the sign polynomial of Section~\ref{sec:resources}, plus a second degree
+in $q$ that grows with the range of the cutoff.
+
+\paragraph{Coherent division.}  One may instead write estimates of $p_F$ and
+of each $x_i$ into registers by amplitude estimation, the latter controlled on
+the index register, compute $\phi(x_i/q)$ by reversible arithmetic, and rotate
+an ancilla.  This needs of order $1/\tau$ loader calls for precision $\tau$
+on the scale of the cutoff, $q\sim\log N/N$.  The estimation registers stay
+entangled with $i$ unless they are uncomputed, and the estimation errors enter
+the weights.  This is the same obstacle met by the amplitude-estimation route
+of Remark~\ref{rem:gap}.
+
+\paragraph{Importing the scale.}  If $\sigma$ and $\|y\|_2$ are supplied, $q$
+becomes a known constant and $\phi(x/q)$ is a univariate function of $x$, or
+of the amplitude $a_i$ itself.  Any smooth rule is then a single QSVT
+polynomial, as in the coherent BAMS construction \citep{FullQBAMS2026} and the
+imported-scale variant of Section~\ref{sec:price}.  This is the natural route
+for smooth rules when that classical input is acceptable, and it is exactly
+the input the contract of Section~1 excludes.
+
+Smooth shrinkage is therefore not impossible in the fully coherent model.
+However, every route we know either changes the input model or replaces one
+univariate polynomial by a bivariate synthesis or by coherent arithmetic, at
+no saving in degree.  Hard thresholding is the one ratio rule that avoids all
+three, because the sign of a difference does not change under rescaling.
+The implemented mask $\widetilde m_i$ is itself smooth, but as a function of
+the difference: it is a smoothed step, and its transition width relative to
+the threshold is controlled only at the design floor
+(Definition~\ref{def:design}).  Bayesian rules split along the same line.  A
+posterior-probability rule under a spike-and-slab prior whose slab scale is
+specified in units of the noise is a hard threshold at a constant multiple of
+$\widehat\sigma$, and so fits the construction, while the posterior mean and
+median are smooth and do not.
+
+%=====================================================================
+\section{Construction}
+\label{sec:construction}
+
+In plain terms, the construction does three things in sequence.  It first
+builds a circuit, the threshold block, that computes for every coefficient at
+once a signed score telling how far the coefficient's energy lies above or
+below its cutoff.  It then passes that score through a fixed polynomial that
+is close to $+1$ for positive scores and close to $-1$ for negative ones,
+which turns the score into a weight close to one (keep) or close to zero
+(discard).  Finally, it checks that the resulting weighting is a legitimate
+quantum operation and bounds how far it can be from exact hard thresholding.
+
+\subsection{A direct threshold block}
+
+The block uses three registers: an \emph{index register} $I$ ($n$ qubits) that
+holds the coordinate currently under test, a \emph{work register} $R$ ($n$
+qubits) on which the loader runs, and a single \emph{rotation qubit} $t$.  We
+reserve the letter $i$ for the coordinate being tested, which labels a basis
+state of $I$, and $j$ for the summation index of the work register.
+
+Preparing the work register with $V_y$ and un-preparing it with $V_y^\dagger$
+weights a controlled rotation on $t$ by $|a_j|^2$, the probability that the
+loaded state sits at index $j$.  The block therefore computes an expectation,
+$\sum_j|a_j|^2g(i,j)$, of a fixed table $g$ under the distribution
+$(|a_j|^2)_j$.  The equality test $i=j$ selects the coefficient's own energy
+$|a_i|^2$, membership $j\in F$ contributes the finest-band energy $p_F$
+weighted by the level constant of $i$, and a constant shift contributes $\eta$.
+
+Concretely, fix a shift $\eta\ge0$, let $\kappa_{\max}=\max_\ell\kappa_\ell$,
+and set $L=\max(1,\kappa_{\max}+\eta)$.  Define the real table
+\begin{equation}\label{eq:gtable}
+g(i,j)=\frac{\ind\{i=j\}-\kappa_{\ell(i)}\,\ind\{j\in F\}-\eta}{L}\in[-1,1].
+\end{equation}
+For fixed level $\ell(i)$ it takes four values, determined by the predicates
+$i=j$ and $j\in F$, and it depends only on $N$, $M$, $(t_\ell)$ and $\eta$.
+Let
+$$
+D_g=\sum_{i,j}\ket{i,j}\!\bra{i,j}_{IR}\otimes
+\begin{pmatrix}g(i,j)&\sqrt{1-g(i,j)^2}\\[2pt]\sqrt{1-g(i,j)^2}&-g(i,j)\end{pmatrix}_t,
+\qquad
+U_B=(I_I\otimes V_{y}^\dagger\otimes I_t)\,D_g\,(I_I\otimes V_y\otimes I_t),
+$$
+with $V_y$ acting on $R$.  The next proposition says that the threshold block
+is a test statistic evaluated in superposition: for every coordinate $i$ at
+once it delivers the signed gap $\beta_i$, scaled to lie in $[-1,1]$.
+
+\begin{proposition}[Threshold block]\label{prop:block}
+$U_B$ is a Hermitian involution.  With $\Pi=\ket{0}\!\bra{0}_R\otimes\ket0\!\bra0_t$,
+$$
+(I\otimes\Pi)\,U_B\,(I\otimes\Pi)=B\otimes\Pi,
+\qquad
+B=\diag(\beta_0,\ldots,\beta_{N-1}),
+\qquad
+\beta_i=\frac{|a_i|^2-\kappa_{\ell(i)}p_F-\eta}{L}.
+$$
+This holds for real orthogonal and for complex unitary $W$, for any
+predicate-computable band $F$ and any level constants.
+\end{proposition}
+\begin{proof}
+Each $2\times2$ block of $D_g$ is real symmetric with square $I$, so $D_g$ is
+a Hermitian involution.  Conjugation by a unitary preserves both properties.
+For fixed $i$,
+$\bra{0_R0_t}U_B\ket{0_R0_t}=\sum_j|a_j|^2g(i,j)
+=(|a_i|^2-\kappa_{\ell(i)}p_F-\eta)/L$, using $\sum_j|a_j|^2=1$.
+$D_g$ is diagonal in $I$, so off-diagonal entries in $I$ vanish.
+\end{proof}
+
+\paragraph{Gate-level form of $D_g$.}  The predicate $j\in F$ is a single
+qubit of $R$ in the standard layout and a reversible predicate otherwise.
+The predicate $i=j$ is computed into a flag $e$ by $n$ CNOTs from $I$ into
+$R$, a zero test on $R$, and the inverse CNOTs.  A rotation
+$R_y(2\arccos g)Z$ on $t$, uniformly controlled by $(e,\,j\in F)$, selects
+one of four constant angles.  For level-dependent constants the rotation is
+also controlled by a level register holding $\ell(i)$, computed from $I$ by a
+priority encoder once before the QSVT sequence and uncomputed after it; this
+is possible because every operation in the sequence is diagonal in $I$.  The
+rotation then selects one of $4J$ constant angles.  Uncomputing $e$ returns
+the flag to $\ket0$ and completes $D_g$.  Each call to $U_B$ uses one $V_y$
+and one $V_y^\dagger$, whatever the constants.  This direct form improves on
+a three-term linear combination of reflections, which needs four loader calls
+for the same normalization.
+
+\paragraph{The exact rule and the implemented rule.}  The \emph{exact}
+rule uses the binary mask $m_i\in\{0,1\}$ of \eqref{eq:estimator}.  A circuit
+cannot form a discontinuous step exactly.  Instead it applies a \emph{smooth}
+weight
+$$
+\widetilde m_i=\tfrac12\bigl(1+P_d(\beta_i)\bigr)\in[0,1]
+$$
+to each detail coefficient, and the fixed weight $1$ to every coarse
+coefficient.  When $|\beta_i|\ge\gamma$, a design margin, the polynomial
+$P_d$ is within $\delta$ of $\pm1$, so $\widetilde m_i$ is within $\delta/2$
+of $0$ or $1$ and the two rules agree to that accuracy.  Only coefficients in
+the transition band $|\beta_i|<\gamma$ are treated softly.  A coefficient
+exactly at the threshold receives weight $\tfrac12$ under the centered design;
+under the one-sided design ($\eta>0$) it receives weight at most $\delta/2$.
+The implemented estimator is therefore a smoothed hard threshold, and its
+band width is part of its definition.
+
+\subsection{Polynomial mask and Kraus operator}
+
+Let $P_d$ be an odd real polynomial of degree $d$ with $|P_d(x)|\le1$ on
+$[-1,1]$.  (The scalar $d$ always denotes this degree; the wavelet
+coefficients appear only as the vector $d=Wy$ and its entries $d_i$.)
+Because $U_B$ is a Hermitian unitary block encoding of the Hermitian $B$,
+QSVT with $d$ calls to $U_B$, one signal qubit and projector-controlled phases
+implements $P_d(B)+iQ_d(B)$ for a companion polynomial $Q_d$
+\citep{GSLW2019,LowChuang2019}.  Averaging the circuits for the phase
+sequences $\Phi$ and $-\Phi$ removes $Q_d$.  A three-term linear combination
+of unitaries (LCU) with weights $(\tfrac12,\tfrac14,\tfrac14)$ on
+$\{I,U_\Phi,U_{-\Phi}\}$ then block-encodes
+\begin{equation}\label{eq:mask}
+\widetilde K=\tfrac12\bigl(I+P_d(B)\bigr)=\diag(\widetilde m_i),\qquad
+\widetilde m_i=\tfrac12\bigl(1+P_d(\beta_i)\bigr)\in[0,1].
+\end{equation}
+The scaling coefficients bypass the mask: the whole block is controlled on the
+predicate $i\notin C$, so $\widetilde m_i=1$ for $i\in C$.  The phases $\Phi$
+depend only on the design of Definition~\ref{def:design}, not on the data,
+so they are computed once for each design and can be tabulated.
+
+\begin{proposition}[Kraus interpretation]\label{prop:kraus}
+Let $S$ be all ancillas of the mask circuit and $U_K$ the resulting unitary
+on $I\otimes S$.  The map
+$\omega\mapsto\bra{0_S}U_K(\omega\otimes\ket{0_S}\!\bra{0_S})U_K^\dagger\ket{0_S}
+=\widetilde K\omega\widetilde K^\dagger$
+is the success branch of a quantum instrument.  The remaining ancilla
+outcomes complete it to a CPTP map.  One two-outcome completion is
+$\bigl(\widetilde K,(I-\widetilde K^\dagger\widetilde K)^{1/2}\bigr)$.
+For a $\{0,1\}$-valued mask, this reduces to the hard-threshold instrument
+$\{\diag(m),I-\diag(m)\}$.
+\end{proposition}
+\begin{proof}
+The first statement is the definition of a block encoding together with
+unitarity of $U_K$.  Since $0\le\widetilde m_i\le1$,
+$I-\widetilde K^\dagger\widetilde K\succeq0$ and the pair is a valid Kraus
+pair.  If $\widetilde m_i\in\{0,1\}$, then $(I-\widetilde K^2)^{1/2}=I-\widetilde K$.
+\end{proof}
+
+The attenuation factors $\widetilde m_i$ are of exactly the type used in the
+CPTP shrinkage framework of \citet{Vidakovic2025}.  The difference is that
+they are generated by the circuit from the encoded data, rather than computed
+classically and loaded.
+
+\subsection{A data-independent polynomial}
+
+If $P_d$ were tuned to the observed gaps $\beta_i$, the procedure would use
+classical information about the coefficients.  We therefore fix $P_d$ before
+seeing any data, by deciding in advance how wide the uncertain region around
+the threshold may be, relative to the threshold itself.  A statistician may
+think of it as choosing the width of an indifference zone before the
+experiment is run.
+
+\begin{definition}[Design rule]\label{def:design}
+Fix a relative band width $\rho>0$, a design floor $p_{\min}\in(0,1)$ and an
+accuracy $\delta\in(0,1)$.  Let $\kappa_{\min}=\min_\ell\kappa_\ell$ over the
+thresholded levels and set $h=\rho\kappa_{\min}p_{\min}/2$.  The
+\emph{centered band}, which is the default, takes $\eta=0$,
+$L=\max(1,\kappa_{\max})$ and $\gamma=h/L$; for a coefficient at level $\ell$
+its transition region in $|a_i|^2$ is $(\kappa_\ell p_F-h,\kappa_\ell p_F+h)$.
+The \emph{one-sided band} takes $\eta=h$, $L=\max(1,\kappa_{\max}+h)$ and
+$\gamma=h/L$; its transition region is $(\kappa_\ell p_F,\kappa_\ell p_F+2h)$,
+so that every coefficient at or below its threshold receives weight at most
+$\delta/2$.  In either case, choose $P_d$ odd with $|P_d|\le1$ on $[-1,1]$ and
+$|P_d(x)-\sgn x|\le\delta$ for $|x|\ge\gamma$.
+\end{definition}
+
+Whenever $p_F\ge p_{\min}$, the width of the transition region relative to the
+threshold is at most $\rho$ at the level with the smallest constant, and
+smaller at the other levels.  The rule depends only on
+$(N,M,(t_\ell),\rho,p_{\min},\delta)$.  A natural choice ties $p_{\min}$ to
+the largest signal-to-noise ratio the circuit is designed for.  For a power
+signal-to-noise ratio $s=\|f\|^2/(N\sigma^2)$, the expected total energy is
+$N(s+1)\sigma^2$, and when the finest band is noise dominated its expected
+energy is $M\sigma^2$, so that $p_F\approx 1/(2(s+1))$.  Our experiments use
+$p_{\min}=1/32$, which leaves a factor of two of slack at $s=7$.
+
+\begin{proposition}[Reconstruction error]\label{prop:error}
+Let $\widetilde f=\|y\|W^\dagger\widetilde K V_y\ket0$ be the quantum
+reconstruction in data units.  Let $\mathcal B=\{i\notin C:|\beta_i|<\gamma\}$
+be the transition set.  Under the centered rule,
+$$
+\frac{\|\widetilde f-\widehat f\|^2}{\|y\|^2}
+=\sum_i|a_i|^2(\widetilde m_i-m_i)^2
+\le\frac{\delta^2}{4}+\sum_{i\in\mathcal B}|a_i|^2 .
+$$
+\end{proposition}
+\begin{proof}
+The equality holds because $W$ is unitary.  Outside $\mathcal B$,
+$|P_d(\beta_i)-\sgn\beta_i|\le\delta$ and $\sgn\beta_i=2m_i-1$, so
+$|\widetilde m_i-m_i|\le\delta/2$.  Inside $\mathcal B$,
+$|\widetilde m_i-m_i|\le1$.  Finally $\sum_i|a_i|^2=1$.
+\end{proof}
+
+For the one-sided rule the same bound holds with $m_i$ replaced by the
+indicator of $\beta_i>0$.  Coefficients at or below the threshold then
+receive weight at most $\delta/2$, not zero, and coefficients just above it
+are attenuated.  A finite-degree mask never sets a weight exactly to zero, so
+neither design certifies exact sparsity; it certifies that discarded
+coefficients are attenuated to at most $\delta/2$.
+
+%=====================================================================
+\section{Reconstruction and signed readout}
+\label{sec:readout}
+
+The mask produces the denoised signal as a quantum state.  When that state is
+passed to another quantum routine, nothing more is needed.  When numbers are
+wanted, repeated runs of the circuit give a sample from a multinomial
+distribution whose cell probabilities are the squared reconstructed values.
+These probabilities carry no signs, so we add a reference branch whose
+interference with the output converts sign information into a difference of
+two frequencies.
+
+Write $S$ for the ancilla register that the mask circuit uses: the work
+register $R$, the flag $e$, the rotation qubit $t$, the QSVT signal qubit and
+the two LCU qubits, $n+5$ qubits in all (plus the level register for
+levelwise constants).  A run \emph{succeeds} when a measurement of $S$
+returns the all-zero string, written $S=0$.
+
+\paragraph{How to read Figure~\ref{fig:circuit}.}  Panel~(b) shows one call of
+the threshold block in isolation.  The loader $V_y$ fills the work register;
+the box $D_g$ computes the equality flag $e=[i=j]$ and rotates $t$ by an angle
+selected by $(e,\,j\in F)$ and, for levelwise constants, by $\ell(i)$; then
+$V_y^\dagger$ empties the work register again.  Projecting onto
+$\bra{0_R0_e0_t}$ leaves the diagonal entry $\beta_i$ on the index register.
+Panel~(a) is the full denoiser built from many such calls: $A_y$ and $W$
+prepare the coefficients, $U_K$ applies the smooth mask $\widetilde K$,
+$W^\dagger$ transforms back, and the reference qubit on the top wire supplies
+the interference needed to read off signs.
+
+Applying $W^\dagger$ after $U_K$ and keeping the all-zero ancilla outcome gives
+the unnormalized vector $u:=\widetilde f/\|y\|$ (cf.~\eqref{eq:target}), with
+success probability $\|u\|^2=\sum_i|a_i|^2\widetilde m_i^2$, close to
+$P_{\rm keep}$.  For signs, add a reference qubit in $\ket+$.  Controlled on
+it, run the signal path on branch 0 and prepare $\ket{v}=H^{\otimes n}\ket0$
+with idle ancillas on branch 1.  Then apply a Hadamard to the reference qubit
+and measure everything.  The reference vector $v$ has all entries equal to
+$N^{-1/2}$, and the two outcomes of the reference qubit record
+$|u_r+v_r|^2$ and $|u_r-v_r|^2$, whose difference is linear in $u_r$ and
+therefore keeps its sign.
+
+\begin{proposition}[Signed readout]\label{prop:readout}
+Let $p_{\pm,r}$ be the joint probabilities of reference outcome $0/1$,
+all-zero ancillas and index $r$.  Then $p_{\pm,r}=|u_r\pm v_r|^2/4$ with
+$v_r=N^{-1/2}$, and
+$$
+\operatorname{Re}u_r=\sqrt N\,(p_{+,r}-p_{-,r}).
+$$
+Let $\widehat u_r=\sqrt N(n_{+,r}-n_{-,r})/T$ be the estimate from $T$ shots
+with counts $n_{\pm,r}$.  It is unbiased, and for real $u_r$, in data units,
+$$
+\Var\bigl(\|y\|\widehat u_r\bigr)=\frac{\|y\|^2}{T}
+\Bigl[\frac{N|u_r|^2+1}{2}-|u_r|^2\Bigr].
+$$
+\end{proposition}
+\begin{proof}
+The amplitudes after the Hadamard are $(u_r\pm v_r)/2$ on the zero-ancilla
+subspace, which gives the probabilities.  The difference of two multinomial
+cell frequencies has mean $p_{+,r}-p_{-,r}$ and variance
+$[p_{+,r}+p_{-,r}-(p_{+,r}-p_{-,r})^2]/T$, with
+$p_{+,r}+p_{-,r}=(|u_r|^2+1/N)/2$ and $p_{+,r}-p_{-,r}=\operatorname{Re}u_r/\sqrt N$.
+Multiply by $N\|y\|^2$.
+\end{proof}
+
+Both frequencies are taken over \emph{all} shots: the denominator is the
+total shot count $T$, not the number of heralded successes, and the zero
+outcome on $S$ guarantees that the amplitudes being compared are the denoised
+ones.  For complex $W$, a second run with reference $i\ket v$ gives
+$\operatorname{Im}u_r$.  Data units require $\|y\|$, a property of the data
+fixed when $A_y$ is built; the threshold circuit never uses it.
+
+When the reconstruction is spread over the coordinates, so that $|u_r|^2$ is
+of order $1/N$, each coordinate has standard deviation about $\|y\|/\sqrt T$.
+Since $\E\|y\|^2=N(s+1)\sigma^2$, a per-coordinate precision $\tau$ needs
+\begin{equation}\label{eq:shots}
+T\approx\frac{N(s+1)\sigma^2}{\tau^2}
+\end{equation}
+shots, up to a logarithmic factor if the precision is to hold simultaneously
+for all coordinates.  At $N=128$, $s=7$ and $\tau=0.1\sigma$ this is about
+$10^5$ shots.  An output consumed by another quantum routine needs no such
+readout.
+
+%=====================================================================
+\section{Circuit and resources}
+\label{sec:resources}
+
+This section counts what the circuit needs.  Width is modest and grows only
+logarithmically in $N$.  The real cost is the degree of the sign polynomial,
+because each degree costs two loader calls.  The cutoff $\kappa p_F$ shrinks
+as $N$ grows, and separating coefficients just above it from those just below
+it requires an increasingly sharp polynomial.
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{\begin{tikzpicture}[x=1cm,y=1cm]
+\node[labelc,anchor=west,font=\small\bfseries] at (-.25,.64) {(a) Denoising with signed readout};
+\node[labelc,anchor=east] at (-.14,0) {$q_{\rm ref}:\ \ket{+}$};
+\node[labelc,anchor=east] at (-.14,-.8) {$I:\ \ket{0^n}$};
+\node[labelc,anchor=east] at (-.14,-1.6) {$S:\ \ket{0\cdots0}$};
+\draw[wire] (0,0)--(12.9,0);\draw[wire] (0,-.8)--(12.9,-.8);\draw[wire] (0,-1.6)--(12.9,-1.6);
+\node[gate] at (1.0,-.8) {$A_y$};
+\node[gate] at (2.0,-.8) {$W$};
+\node[multi,minimum height=15mm,minimum width=32mm] at (5.0,-1.2) {$U_K$\\[-1pt]{\scriptsize QSVT$(U_B)$ + LCU, bypass on $C$}};
+\node[gate] at (7.9,-.8) {$W^\dagger$};
+\node[gate,fill=gray!10] at (9.5,-.8) {$H^{\otimes n}$};
+\draw[wire] (1.0,0)--(1.0,-.45); \fill (1.0,0) circle (2pt);
+\draw[wire] (7.9,0)--(7.9,-.45); \fill (7.9,0) circle (2pt);
+\draw[wire] (2.0,0)--(2.0,-.45); \fill (2.0,0) circle (2pt);
+\draw[wire] (5.0,0)--(5.0,-.45); \fill (5.0,0) circle (2pt);
+\draw[wire] (9.5,0)--(9.5,-.45); \draw[fill=white] (9.5,0) circle (2pt);
+\node[gate] at (10.9,0) {$H$};
+\foreach \wirey in {0,-0.8,-1.6} {
+  \begin{scope}[shift={(12.2,\wirey)}]
+    \node[gate, minimum width=5.5mm, minimum height=4.5mm,
+          inner sep=0pt] at (0,0) {};
+    \draw (-1.3mm,-0.5mm)
+      arc[start angle=155, end angle=25, radius=1.43mm];
+    \draw[->] (0mm,-1.1mm) -- (1.0mm,1.0mm);
+  \end{scope}
+}
+\node[labelc,anchor=west,font=\small\bfseries] at (-.25,-2.55) {(b) One call of the threshold block $U_B$};
+\node[labelc,anchor=east] at (-.14,-3.15) {$I:\ \ket{i}$};
+\node[labelc,anchor=east] at (-.14,-3.85) {$R:\ \ket{0^n}$};
+\node[labelc,anchor=east] at (-.14,-4.55) {$e,t:\ \ket{00}$};
+\foreach \row in {-3.15,-3.85,-4.55} {\draw[wire] (0,\row)--(10.5,\row);}
+\node[gate] at (1.6,-3.85) {$V_y$};
+\node[multi,minimum height=22mm,minimum width=52mm] at (5.2,-3.85)
+  {$D_g$:\ \ compute $e=[i=j]$;\\ rotate $t$ by $R_y(2\arccos g)Z$\\ selected by $(e,\ j\in F,\ \ell(i))$;\ uncompute $e$};
+\node[gate] at (8.8,-3.85) {$V_y^\dagger$};
+\node[labelc,anchor=west] at (10.55,-4.2) {$\bra{0_R0_e0_t}$};
+\end{tikzpicture}}
+\caption{Register-level circuit.  (a) The reference qubit controls the
+signal path (filled dots) or the uniform reference preparation (open dot).
+$S$ collects $R$, $e$, $t$, the QSVT signal qubit and two LCU qubits.  The
+only measurement is the final one; success is heralded by the all-zero
+outcome of $S$.  (b) The threshold block of Proposition~\ref{prop:block}.
+The rotation constants depend only on $N$, $M$, $(t_\ell)$ and $\eta$; the
+control by the level $\ell(i)$ is needed only for level-dependent constants.}
+\label{fig:circuit}
+\end{figure}
+
+\paragraph{Qubits.}  The index register uses $n$ qubits.  The mask circuit
+adds $R$ ($n$), the flag $e$, the rotation qubit $t$, one QSVT signal qubit
+and two LCU qubits.  The total is $2n+5$, plus one reference qubit for signed
+readout, plus $\lceil\log_2(J+1)\rceil$ qubits for the level register when
+the constants depend on the level.  Scratch for multi-controlled gates is not
+counted; it is zero with ancilla-free decompositions.
+
+\paragraph{Three separate costs.}  It is important not to confuse three
+distinct operational quantities.  First, \emph{loader calls per execution}:
+the mask makes $d$ calls to $U_B$ in each of the two QSVT branches of the
+LCU, each call using one $V_y$ and one $V_y^\dagger$, which together with the
+initial preparation yields $4d+1$ loader calls per execution, all controlled
+when the reference branch is used.  Second, \emph{repetitions per heralded
+success}: an execution succeeds with probability
+$P_{\rm succ}=\sum_i|a_i|^2\widetilde m_i^2\approx P_{\rm keep}$, so
+preparing one copy of the denoised state takes $1/P_{\rm succ}$ executions
+on average, or $O(P_{\rm succ}^{-1/2})$ with fixed-point amplitude
+amplification \citep{YoderLowChuang2014}.  Third, \emph{shots for signed
+readout}: each shot is one execution, and the required number of shots is
+governed by \eqref{eq:shots}, independently of the polynomial degree.
+
+\paragraph{Degree.}  An odd $\delta$-approximation of $\sgn$ on $|x|\ge\gamma$
+exists with $d=O(\gamma^{-1}\log\delta^{-1})$ \citep{GSLW2019}.  Under
+Definition~\ref{def:design} with $\kappa_{\max}\le1$,
+$$
+d=O\!\left(\frac{1}{\rho\,\kappa_{\min}\,p_{\min}}\log\frac1\delta\right)
+=O\!\left(\frac{M}{\rho\,p_{\min}\min_\ell t_\ell^2}\log\frac1\delta\right),
+$$
+which is of order $N/\log N$ for the universal threshold with $M=N/2$.  The
+degree is driven by the smallest threshold constant, which gives the factors
+in the last column of Table~\ref{tab:constants}.  With a generic loader of
+cost $\Theta(N)$, the gate count per execution is of order $N^2/\log N$.  A
+structured loader, for example one supplied by an upstream quantum process,
+removes the factor $N$.
+
+Table~\ref{tab:resources} illustrates the energy-based design
+($\rho=0.2$, $p_{\min}=1/32$, $\delta=10^{-3}$). Its degrees are computed
+from the reference design in Appendix~\ref{app:poly}.  Because $c=1.6$ with
+the natural logarithm produces a lower cutoff than $c=2$, its transition
+margin $\gamma$ is smaller by a factor of $0.8$ (for $N\ge16$) and its
+polynomial degree is correspondingly higher by roughly $25\%$.  The
+experiments of Section~\ref{sec:experiments} report the actual degrees of
+their global and levelwise masks.
+
+\begin{table}[t]
+\centering
+\caption{Resources under the reference energy-based design ($\rho=0.2$,
+$p_{\min}=1/32$, $\delta=10^{-3}$, centered band, constants
+$t=\sqrt{c\log N}$ with natural logarithm; the column ``$d$, global'' uses
+$c=1.6$ of Section~\ref{sec:constants}).  Loader calls are per execution,
+$4d+1$.  $\kappa\bar p_F$ is the mean threshold over 200 Doppler replicates at
+power SNR 7 (full periodic Haar transform, $c=2$).  The Doppler generator is the one in Section~\ref{sec:dj}, with clean RMS $\sqrt{7}$, unit noise standard deviation and noise seed $20261127$.}
+\label{tab:resources}
+\small
+\begin{tabular}{rccrrrrc}
+\toprule
+$N$ & qubits ($+$ref) & $\kappa$ ($c=2$) & $\gamma$ ($c=2$) & $d$ ($c=2$) & $d$, global & loader calls ($c=2$) & $\kappa\bar p_F$\\
+\midrule
+8 & 11 (12) & 1.040 & $3.13\times10^{-3}$ & 3\,659 & 4\,399 & 14\,637 & 0.7014\\
+16 & 13 (14) & 0.693 & $2.17\times10^{-3}$ & 5\,279 & 6\,599 & 21\,117 & 0.2959\\
+32 & 15 (16) & 0.433 & $1.35\times10^{-3}$ & 8\,447 & 10\,559 & 33\,789 & 0.1134\\
+64 & 17 (18) & 0.260 & $8.12\times10^{-4}$ & 14\,077 & 17\,597 & 56\,309 & 0.0418\\
+128 & 19 (20) & 0.152 & $4.74\times10^{-4}$ & 24\,133 & 30\,165 & 96\,533 & 0.0156\\
+256 & 21 (22) & 0.087 & $2.71\times10^{-4}$ & 42\,233 & 52\,791 & 168\,933 & 0.0079\\
+512 & 23 (24) & 0.049 & $1.52\times10^{-4}$ & 75\,079 & 93\,849 & 300\,317 & 0.0036\\
+1024 & 25 (26) & 0.027 & $8.46\times10^{-5}$ & 135\,143 & 168\,929 & 540\,573 & 0.0018\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{The price of self-scaling.}
+\label{sec:price}
+The degree grows like $N/\log N$ because the block encodes \emph{energies}
+$|a_i|^2$, and the cutoff in energy units is of order $\log N/N$.  It is
+instructive to compare with a variant that gives up full coherence.  If the
+noise level $\sigma$ and the data norm $\|y\|_2$ are supplied classically, the
+threshold in amplitude units is the known constant $c_\ell=\sigma
+t_\ell/\|y\|_2$, and hard thresholding becomes an even step function of the
+single amplitude $a_i$.  That amplitude is block-encoded with one loader call
+by the load-and-XOR construction of \citet{FullQBAMS2026}, and an even
+polynomial approximating $\ind\{|x|>c_\ell\}$ is applied to it.  Hard
+thresholding is then the special case of that construction in which the
+polynomial is a step.
+
+For the same relative band $\rho$ in energy units, the transition half-width
+in amplitude units is about $\rho\sqrt{T}/4$ at a threshold $T$ in energy
+units, against $\rho T/2$ for the self-scaled block.  At the design floor
+$T=\kappa p_{\min}$ the ratio of the two margins is
+$$
+\frac{1}{2\sqrt{\kappa\,p_{\min}}},
+$$
+about $8.2$ at $N=128$ and $19$ at $N=1024$ for $c=1.6$, and it grows like
+$\sqrt{N/\log N}$.  Up to the constants of the two polynomial constructions,
+the degree falls by the same factor.  Full coherence, in the sense of
+Section~1, therefore costs a factor of order $\sqrt{N/\log N}$ in degree.
+
+\begin{remark}[Is the gap necessary?]\label{rem:gap}
+Deciding whether an event of probability $p$ exceeds a cutoff with relative
+precision $\rho$ costs of order $1/(\rho\sqrt p)$ queries by amplitude
+estimation \citep{Brassard2002}, and this order cannot be improved in general
+\citep{NayakWu1999}.  With $p$ of order $\log N/N$ this suggests that
+$O(\sqrt{N/\log N}/\rho)$ loader calls might suffice even without importing
+$\sigma$ and $\|y\|_2$.  A candidate route is coherent amplitude estimation of
+$|a_i|^2$, controlled on the index register, and of $p_F$, followed by a
+reversible comparison and uncomputation.  The difficulty is that coherent
+estimation leaves residual garbage entangled with $i$, and controlling it
+costs further repetitions and qubits.  Whether the self-scaled rule can be
+realized at the amplitude-estimation rate is open; the heuristic above is not
+a proof.
+\end{remark}
+
+%=====================================================================
+\section{Numerical experiments}
+\label{sec:experiments}
+
+The experiments connect the threshold block of Proposition~\ref{prop:block},
+the successful Kraus operator of Proposition~\ref{prop:kraus}, and the signed
+readout of Proposition~\ref{prop:readout}.  We first verify the loader-only
+circuit on a small input and illustrate how the hard decision, the polynomial
+mask, and the sampled reconstruction relate in an eight-point Haar example.
+At $N=1024$ we illustrate levelwise cutoffs on the four Donoho--Johnstone
+signals and use the global-cutoff results as a paired reference.  A final
+comparison at $N=512$ isolates the effect of the noise-scale estimate.
+Every experiment uses $c=1.6$ with the natural logarithm $\log$ and one
+finest-band noise scale shared by all levels: the energy (MLE) estimate
+\eqref{eq:estimator}, which the circuit computes.  Where it differs notably
+from the robust MAD estimate, the tables report both; the MAD needs the
+additional coherent circuit of Appendix~\ref{app:coherent-mad}.
+
+\subsection{Hard targets, polynomial masks, and signed readout}
+\label{sec:setup}
+
+Let $N=2^J$, and enumerate the detail bands from coarse to fine by $j$, so
+that the band of size $N_j=2^j$ has label $j$ and $F$ is the finest band
+($j=J-1$).  The noise scale is $\widehat\sigma$ of \eqref{eq:estimator}, the
+square root of the mean squared finest-band coefficient.  For comparison we
+also use the Gaussian-calibrated finest-band MAD \citep{DJ1994},
+$$
+\widehat\sigma_{\rm MAD}=\frac{{\rm median}_{i\in F}|d_i|}{\Phi^{-1}(0.75)},
+$$
+and the true $\sigma$.  The two choices of multiplier $t_j$ in
+Section~\ref{sec:constants} give
+\begin{align*}
+\lambda^{\rm G}&=\widehat\sigma\sqrt{c\log N},\\
+\lambda^{\rm L}_j&=\widehat\sigma\sqrt{c\log N_j},\qquad c=1.6.
+\end{align*}
+The global cutoff is common to all bands.  The levelwise rule varies the
+multiplier and shares the noise estimate across bands.
+
+For each rule, the \emph{hard target} retains a detail coefficient when
+$|d_i|>\lambda_{j(i)}$.  With normalized amplitudes $a_i=d_i/\|y\|_2$, the
+\emph{smoothed target} applies $\widetilde m_i=(1+P_d(\beta_i))/2$ on detail
+indices, where
+$$
+\beta_i=\frac{|a_i|^2-\alpha_i}{L_{\rm B}},\qquad
+\alpha_i=\Bigl(\frac{\lambda_{j(i)}}{\|y\|_2}\Bigr)^2,\qquad
+L_{\rm B}=\begin{cases}
+\max\{1,\max_\ell\kappa_\ell\}, & \text{energy estimate},\\
+\max\{1,\max_{i\notin C}\alpha_i\}, & \text{MAD or true }\sigma.
+\end{cases}
+$$
+For the energy estimate $\alpha_i=\kappa_{j(i)}p_F$, so $\beta_i$ is the
+block eigenvalue of Proposition~\ref{prop:block} with $\eta=0$.  The scaling
+band $C$ has weight one for both rules.  A zero-cutoff band can also use the
+identity, since its only discarded coefficients in the hard rule have zero
+amplitude.  The centered sign approximation follows Appendix~\ref{app:poly},
+with $\rho=0.2$, design floor $p_{\min}=1/32$ and polynomial tolerance
+$\delta=10^{-3}$. For the compiled numerical masks we set the common
+half-width to $\rho/(2L_{\rm B})$ times the smallest positive value of
+$\min(\alpha_i,\kappa_{j(i)}p_{\min})$ across active details. This agrees
+with Definition~\ref{def:design} for the energy estimate when
+$p_F\ge p_{\min}$ and narrows the band on draws below that floor. The
+coherent circuit uses the fixed design width throughout. In both
+Donoho--Johnstone studies we include one additional odd Chebyshev mode beyond
+the tail criterion of Appendix~\ref{app:poly}.
+
+At the degrees used for the benchmarks, the weights $\widetilde m_i$ are
+evaluated classically using the normalized state and the specified noise
+scale. A one-qubit dilation with diagonal block $\widetilde K$ then applies
+these weights.  Qiskit~2.6.3 and Aer~0.17.2 execute the wavelet transform, the
+success dilation, the inverse transform, and the reference interference.
+Projecting the flag onto zero gives the same successful block $\widetilde K$
+as the corresponding QSVT mask; the complementary branches are not used.  The
+exact Aer probabilities give the smoothed reconstruction, and the joint count
+contrasts give its signed estimate using all shots in the denominator.  The
+reported RMSE is $\{\sum_r(\widehat f_r-f_r)^2/N\}^{1/2}$.  There is one noise
+realization per signal in each of the comparisons.
+
+\subsection{Small-scale verification and eight-point Haar example}
+\label{sec:toy}
+
+To verify that the threshold block can also be formed from loader queries, we
+first test an eight-point Doppler input with the full Haar transform, nominal
+RSNR~5, and simulation noise standard deviation one.  This check computes the
+band-energy comparison inside the circuit, with the global cutoff, the
+finest-band energy estimate and $c=1.6$ with the natural logarithm.  A broad
+degree-five sign approximation,
+$$
+P(x)=\frac{15x-10x^3+3x^5}{8},
+$$
+allows us to execute the threshold block, phase sequence, and linear
+combination together.  We check the synthesized real response on a scalar
+grid before running the circuit.  The selected signed output vector agrees
+with an independent polynomial calculation to machine precision (around
+$2.79\times10^{-13}$ in data units), and the heralded success probability is $0.125346$.
+This confirms coherent mask construction and application on one input with a
+broad transition; the signed readout and the high-degree masks in the
+remaining experiments use the compiled success dilation.
+
+We next examine the rounded noisy sequence
+$y=(4.35,4.82,4.33,2.70,-3.09,-3.55,-0.54,0.58)$ with clean counterpart
+$f=(4,4,4,4,-4,-4,0,0)$.  The full Haar transform has three detail bands
+$j=0,1,2$ and a protected scaling coefficient.  The energy estimate is
+$\widehat\sigma=0.7369$, giving $\lambda^{\rm G}=1.3441$.  This cutoff
+retains only the two large signal details of magnitudes $8.061$ and $3.340$,
+yielding the hard reconstruction $(4.05,4.05,4.05,4.05,-3.32,-3.32,0.02,0.02)$
+with RMSE $0.3420$.  The MAD estimate, $\widehat\sigma_{\rm MAD}=0.8334$,
+gives $\lambda^{\rm G}=1.5202$ and retains the exact same two details, so
+under the global rule both scale estimates give the identical hard
+reconstruction.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\textwidth]{Figs/QThresh10_toy.pdf}
+\caption{Global-cutoff Haar example at $N=8$ ($c=1.6$, natural logarithm).
+Panel (a) compares the exact hard target, the smoothed Aer output, and the
+signed estimate from $10^5$ shots.  Bars are two theoretical shot standard
+deviations from Proposition~\ref{prop:readout}.  Panel (b) shows the
+centered polynomial mask of degree $5\,759$ and the seven detail coefficients
+at their block eigenvalues.  The inset resolves the shaded transition
+$[-\gamma,\gamma]$, with $\gamma\approx0.00199$.}
+\label{fig:toy}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Eight-point Haar results with the energy estimate \eqref{eq:estimator} and $c=1.6$ (natural logarithm).  The noisy input has RMSE $0.7291$.  Signed-shot RMSE uses $10^5$ shots per rule.}
+\label{tab:toy-current}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+Rule & Cutoff(s) in coarse-to-fine order & Hard & Smoothed Aer & Signed shots & $d$\\
+\midrule
+Global & $1.3441$ & 0.3420 & 0.3423 & 0.3577 & 5\,759\\
+Levelwise & $0.0000,\ 0.7760,\ 1.0974$ & 0.6528 & 0.6528 & 0.6635 & 17\,275\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The right panel of Figure~\ref{fig:toy} illustrates the role of the sign of
+$\beta_i$.  The two details above the global cutoff, at $\beta_i=0.103$ and
+$0.694$, receive weights close to one, while the five details below it, at
+$\beta_i$ between $-0.019$ and $-0.005$, receive weights close to zero.  No
+coefficient falls in the transition band, so Proposition~\ref{prop:error}
+bounds the difference between the smoothed and hard reconstructions by
+$\delta/2$ in amplitude units.  Their original signed amplitudes pass into
+the inverse wavelet transform multiplied by these weights.  In the levelwise
+comparison in Table~\ref{tab:toy-current}, the lower cutoffs at $j=1$ and
+$j=2$ additionally admit two pure-noise details ($1.070$ and $1.153$).  This
+raises the MLE hard RMSE from $0.3420$ to $0.6528$ even though the success
+probability increases from $0.9633$ to $0.9907$, whereas under the larger
+MAD scale ($\lambda^{\rm L}_2=1.2413$) the finest-band noise detail is
+rejected and the levelwise hard RMSE is $0.5100$.  Thus the retained energy
+and the error relative to the clean signal measure different aspects of the
+reconstruction.
+
+\subsection{Levelwise thresholding of Donoho--Johnstone signals at \texorpdfstring{$N=1024$}{N=1024}}
+\label{sec:dj}
+
+We sample the four Donoho--Johnstone functions \citep{DJ1994} at
+$t_r=(r+\frac12)/N$, $r=0,\ldots,N-1$.  For each sampled vector $f_0$, we
+first rescale the clean signal and then add independent Gaussian noise:
+\begin{align*}
+f&=\frac{5\sqrt N}{\|f_0\|_2}\,f_0,\\
+y_r&=f_r+\varepsilon_r,\qquad \varepsilon_r\stackrel{\rm iid}{\sim}N(0,1).
+\end{align*}
+Thus the generation noise level is $\sigma=1$ and the clean signal RMS is 5,
+giving ${\rm RSNR}=\|f\|_2/(\sqrt N\sigma)=5$ and power SNR 25.  The value
+$\sigma=1$ is used for data generation and for the true-$\sigma$ benchmark
+only.
+
+The periodic transforms use Haar for Blocks, six-tap Daubechies-3 for Bumps,
+and eight-tap Symmlet-4 for Doppler and HeaviSine.  Seven detail bands
+$j=3,\ldots,9$ are thresholded and eight scaling coefficients are protected.
+Within each signal the two threshold rules and the three scale estimates
+receive the same noisy vector.  The noise stream uses seed $20261127+k$ for
+the signals in Table~\ref{tab:dj-current}, starting at $k=0$.
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\caption{Paired length-1024 results, RSNR~5, one realization per signal, $c=1.6$ (natural logarithm).  Top: the finest-band energy (MLE) estimate \eqref{eq:estimator} and the MAD estimate, with the global cutoff and the coarsest and finest levelwise cutoffs under the MLE.  Bottom: RMSE against the clean signal for the exact hard rule and the exact Aer probabilities of the smoothed dilation, using the energy (MLE) and MAD scales computed in the benchmark code. The true-$\sigma$ column gives the hard target. ``Shots'' uses $10^6$ signed readout shots with the MLE.}
+\label{tab:dj-current}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Signal & $\widehat\sigma_{\rm MLE}$ & $\widehat\sigma_{\rm MAD}$ & $\lambda^{\rm G}$ & $\lambda^{\rm L}_3$ & $\lambda^{\rm L}_9$\\
+\midrule
+Doppler & 1.0299 & 1.0285 & 3.430 & 1.879 & 3.254\\
+Blocks & 1.1558 & 1.1112 & 3.849 & 2.108 & 3.652\\
+Bumps & 1.2578 & 1.0615 & 4.189 & 2.294 & 3.974\\
+HeaviSine & 0.9562 & 0.9484 & 3.184 & 1.744 & 3.021\\
+\bottomrule
+\end{tabular}\par\medskip
+\begin{tabular}{@{}ll r rrr rr r@{}}
+\toprule
+& & & \multicolumn{3}{c}{MLE} & \multicolumn{2}{c}{MAD} & True $\sigma$\\
+\cmidrule(lr){4-6}\cmidrule(lr){7-8}\cmidrule(l){9-9}
+Rule & Signal & Noisy & Hard & Aer & Shots & Hard & Aer & Hard\\
+\midrule
+Global & Doppler & 0.9826 & 0.4823 & 0.4821 & 0.5078 & 0.4823 & 0.4821 & 0.4823\\
+ & Blocks & 0.9930 & 0.3600 & 0.3600 & 0.3868 & 0.3600 & 0.3475 & 0.3251\\
+ & Bumps & 1.0138 & 0.7183 & 0.7191 & 0.7382 & 0.6781 & 0.6726 & 0.6461\\
+ & HeaviSine & 0.9871 & 0.2464 & 0.2462 & 0.2990 & 0.2464 & 0.2477 & 0.2240\\
+\midrule
+Levelwise & Doppler & 0.9826 & 0.4159 & 0.4159 & 0.4432 & 0.4159 & 0.4159 & 0.3999\\
+ & Blocks & 0.9930 & 0.3055 & 0.3069 & 0.3434 & 0.3055 & 0.3055 & 0.3194\\
+ & Bumps & 1.0138 & 0.6433 & 0.6433 & 0.6774 & 0.6198 & 0.6197 & 0.6153\\
+ & HeaviSine & 0.9871 & 0.3131 & 0.3130 & 0.3526 & 0.3131 & 0.3157 & 0.2891\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\textwidth]{Figs/QThresh10_DJ_levelwise.pdf}
+\caption{Levelwise thresholding of the Donoho--Johnstone signals at
+$N=1024$, RSNR~5, with unit noise standard deviation and the energy estimate
+of $\sigma$ ($c=1.6$, natural logarithm).  Upper panels: noisy data (grey
+points), the clean signal (broad orange band) and the levelwise hard target
+(thin blue line), so the estimate departs from the clean signal where the
+line leaves the band.  Lower panels: the signed estimate from $10^6$ shots
+minus the smoothed Aer reconstruction, with the $\pm2$ standard-deviation
+band of Proposition~\ref{prop:readout}.}
+\label{fig:signals}
+\end{figure}
+
+Relative to the global rule, the levelwise rule lowers the cutoffs,
+especially at the coarser detail levels (Table~\ref{tab:dj-current}). With the
+energy estimate, the levelwise hard target reduces RMSE for Doppler, Blocks
+and Bumps. For HeaviSine the global rule gives the smaller RMSE.
+The shot residuals in the lower panels of Figure~\ref{fig:signals} follow the
+variance envelope predicted by Proposition~\ref{prop:readout}, which is widest
+where the signal amplitude is large.  The close agreement between the hard
+and smoothed reconstructions reflects the narrow transition band; any small
+discrepancy comes from the few coefficients in the transition band, which the
+smoothed mask attenuates instead of keeping or killing
+(Proposition~\ref{prop:error}).
+
+The energy estimate $\widehat\sigma_{\rm MLE}$ is within $1\%$ of the MAD
+for Doppler and HeaviSine.  For Blocks and Bumps the finest band carries
+jumps and peaks, so the energy estimate exceeds the MAD by $4\%$ and $18\%$.
+With $c=1.6$ and the natural logarithm, the polynomial degrees under the MLE
+range from $171\,949$ to $297\,617$ for the global rule and from $573\,157$ to
+$992\,049$ for the levelwise rule; their ratio is approximately
+$(\lambda^{\rm G}/\lambda^{\rm L}_3)^2=10/3$.  The smallest levelwise cutoff
+restricts the common transition width, which is the degree cost discussed in
+Section~\ref{sec:resources}.  These are degrees of the polynomials used to
+compile the masks; the Aer runs implement the resulting success dilations
+and do not execute phase sequences at these degrees.
+
+\subsection{Effect of the noise-scale estimate}
+\label{sec:shared}
+
+A smaller cutoff at coarser levels is useful only when the noise-scale
+estimate itself does not absorb the underlying signal.  Table~\ref{tab:n512}
+isolates this issue in a separate paired $N=512$ study.  It uses six detail
+bands, eight protected scaling coefficients, $c=1.6$ with the natural
+logarithm, nominal RSNR~5 and $\sigma=1$, with the signals, wavelets and
+seeds of Section~\ref{sec:dj}.  It keeps the multipliers fixed and varies only
+the finest-band scale: the energy estimate, the MAD, and the true $\sigma$.
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\caption{Paired length-512 results, RSNR~5, one realization per signal, $c=1.6$ (natural logarithm).  Top: the finest-band energy (MLE) estimate \eqref{eq:estimator} and the MAD estimate, with the global cutoff and the coarsest and finest levelwise cutoffs under the MLE.  Bottom: RMSE against the clean signal for the exact hard rule and the exact Aer probabilities of the smoothed dilation, using the energy (MLE) and MAD scales computed in the benchmark code. The true-$\sigma$ column gives the hard target.}
+\label{tab:n512}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Signal & $\widehat\sigma_{\rm MLE}$ & $\widehat\sigma_{\rm MAD}$ & $\lambda^{\rm G}$ & $\lambda^{\rm L}_3$ & $\lambda^{\rm L}_8$\\
+\midrule
+Doppler & 1.0964 & 0.9887 & 3.464 & 2.000 & 3.266\\
+Blocks & 1.4242 & 1.0514 & 4.499 & 2.598 & 4.242\\
+Bumps & 2.0290 & 1.0736 & 6.410 & 3.701 & 6.044\\
+HeaviSine & 0.9536 & 0.9664 & 3.013 & 1.739 & 2.841\\
+\bottomrule
+\end{tabular}\par\medskip
+\begin{tabular}{@{}ll r rr rr r@{}}
+\toprule
+& & & \multicolumn{2}{c}{MLE} & \multicolumn{2}{c}{MAD} & True $\sigma$\\
+\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(l){8-8}
+Rule & Signal & Noisy & Hard & Aer & Hard & Aer & Hard\\
+\midrule
+Global & Doppler & 0.9815 & 0.5826 & 0.5779 & 0.5523 & 0.5456 & 0.5523\\
+ & Blocks & 0.9722 & 0.6048 & 0.6047 & 0.4791 & 0.4742 & 0.4435\\
+ & Bumps & 1.0223 & 1.2258 & 1.2256 & 0.6753 & 0.6766 & 0.6624\\
+ & HeaviSine & 0.9822 & 0.3609 & 0.3559 & 0.3609 & 0.3433 & 0.3111\\
+\midrule
+Levelwise & Doppler & 0.9815 & 0.5302 & 0.5299 & 0.5041 & 0.4970 & 0.4878\\
+ & Blocks & 0.9722 & 0.4964 & 0.4999 & 0.4061 & 0.4061 & 0.3842\\
+ & Bumps & 1.0223 & 1.0953 & 1.0951 & 0.6472 & 0.6465 & 0.6598\\
+ & HeaviSine & 0.9822 & 0.3630 & 0.3630 & 0.3630 & 0.3545 & 0.3530\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With half as many samples the finest band carries more of the signal, and the
+energy estimate is inflated by $10\%$ for Doppler, $42\%$ for Blocks and
+$103\%$ for Bumps; for HeaviSine it falls $5\%$ below $\sigma$.  The MAD stays
+within $8\%$ of $\sigma$ for all four signals, keeping the thresholds close to
+the true-$\sigma$ benchmark.  Under the energy estimate, severe finest-band
+signal leakage—most pronounced for Bumps, where $\lambda^{\rm G}$ rises to
+$6.410$—inflates the cutoffs and degrades accuracy, whereas levelwise cutoffs
+lower the thresholds at coarse scales where signal energy concentrates.
+
+The coherent energy estimate therefore suffices when the finest band is
+noise-dominated, as for Doppler and HeaviSine at $N=1024$, and the error rises when the finest band carries fine-scale structure. For
+Bumps at $N=512$, switching from the energy scale to the MAD reduces global
+hard RMSE from $1.2258$ to $0.6753$ and levelwise hard RMSE from $1.0953$ to
+$0.6472$. A coherent MAD would require the additional circuit of
+Appendix~\ref{app:coherent-mad}.
+
+%=====================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{What is and is not quantum.}  Once the data are available as a
+reusable loading unitary, a single coherent circuit forms the wavelet
+amplitudes, encodes the finest-band energy, builds the threshold operator,
+generates the mask as a Kraus operator, and synthesizes the denoised state.
+The threshold is never a number: it is the spectral shift
+$-\kappa_{\ell(i)}p_F$ of $B$.  Proposition~\ref{prop:nogo} shows that a fixed
+single-copy instrument cannot do this, and Proposition~\ref{prop:unique}
+shows why hard thresholding is the rule for which a single comparison
+suffices.  For classical input data the loader dominates the cost and the
+output must be sampled, so the method is an encoding-level realization rather
+than a speedup.
+
+\paragraph{Choosing the threshold.}  The global and levelwise rules of
+Section~\ref{sec:constants} have the same circuit and differ only in rotation
+angles; their cost differs through the smallest constant.  For an orthonormal transform of independent Gaussian noise with known
+scale, the universal cutoff ($c=2$) removes all noise details with
+probability tending to one. Using $c=1.6$ with the
+natural logarithm ($\sqrt{1.6\log N}$) places the multiplier moderately below
+the universal constant $\sqrt{2\log N}$, reducing oversmoothing bias on
+finite signals while increasing the polynomial degree by roughly $25\%$
+relative to $c=2$.  In the eight-point example the global cutoff rejects a
+noise-only detail that the levelwise cutoff admits, whereas in the
+length-1024 comparison the levelwise hard rule improves three of the four
+paired signals while increasing the polynomial degree by a factor of about
+$(\lambda^{\rm G}/\min_j\lambda^{\rm L}_j)^2=10/3$.  The choice of cutoff and
+the approximation cost should therefore be reported together.
+
+\paragraph{The price of full coherence.}  The self-scaled block costs a
+factor of order $\sqrt{N/\log N}$ in degree compared with a variant that
+imports $\sigma$ and $\|y\|_2$ (Section~\ref{sec:price}).  Whether this gap
+is intrinsic is the main algorithmic question left open
+(Remark~\ref{rem:gap}).
+
+\paragraph{Robust noise estimation.}  The circuit estimates $\sigma$ by
+maximum likelihood from the finest-band energy, which signal in that band
+inflates.  At $N=1024$, the two scale estimates are close for Doppler and HeaviSine.
+For Bumps at $N=512$, the estimated scale changes the threshold enough to
+substantially affect reconstruction. The finest-band MAD recovers most of
+this loss.  It is not excluded by the
+signal-in, signal-out contract, but it needs an additional coherent circuit,
+a quantum approximate median over the finest band
+(Appendix~\ref{app:coherent-mad}).  A trimmed energy, computed after a first
+coherent thresholding pass within $F$, is a simpler alternative.  Both add
+loader calls and need a separate analysis, and we leave them to future work.
+
+\paragraph{Toward hardware.} The degree-five test demonstrates the
+coherent block and mask on a small state. The compiled-mask experiments
+assess the threshold rules and signed readout at larger sizes. Executing
+the high-degree loader-only circuit on a quantum backend would require
+stable phase synthesis \citep{Dong2021} and a transpiled resource analysis at
+those degrees.  A coherent MAD computation would introduce additional loader
+queries.
+
+%=====================================================================
+\section{Conclusion}
+
+Hard thresholding with a data-estimated threshold can be carried out fully
+coherently on amplitude-encoded wavelet coefficients: the noisy signal enters
+as a loading unitary and the denoised signal leaves as a heralded state, with
+no classical feedback.  A Hermitian threshold block with one loading call and
+one inverse places the threshold in its spectrum, for global and levelwise
+constants alike.  A data-independent sign polynomial turns the block into a
+Kraus mask, and an interference readout returns signed values with known
+variance.  Hard thresholding is the one ratio-type rule that a single
+comparison can realize, and no fixed single-copy instrument can realize it.
+The qubit count is $2\log_2N+5$; the cost lies in the polynomial degree,
+which grows like $N/\log N$ for a fixed relative band.  Statistically, the
+circuit inherits the behavior of the rule it implements.  With the coherent
+energy estimate of the noise level it matches the robust MAD when the finest
+band is noise-dominated and degrades when that band carries signal; a robust,
+coherently computable scale estimate is the component most in need of
+further work.
+
+\section*{Data and code availability}
+The synthesis, numerical checks, signal generation, compiled Aer
+experiments, and figures for Section~\ref{sec:experiments} are provided in
+the accompanying notebook and script bundle. Appendix~\ref{app:repro}
+identifies the notebook or script for each experiment and records the random
+seeds.
+
+\appendix
+\section{Construction of the sign polynomial}
+\label{app:poly}
+Any polynomial that satisfies Definition~\ref{def:design} would serve; the
+choice affects only the constant in the degree.  We use a Chebyshev
+expansion, for four reasons.  First, QSVT applies the polynomial itself to
+the block eigenvalues, so the error that matters is the uniform error on
+$[-1,1]$; a truncated Chebyshev series is within a factor $O(\log d)$ of the
+best uniform approximation of the same degree, and its coefficient tail sum
+gives an explicit, computable bound on that error.  Second, for a function
+analytic near $[-1,1]$, such as $\operatorname{erf}(kx)$, the Chebyshev
+coefficients decay geometrically, which gives the degree
+$O(k\log\delta^{-1})=O(\gamma^{-1}\log\delta^{-1})$ \citep{GSLW2019}.
+Third, parity is explicit: an odd function has only odd Chebyshev terms, as
+QSVT with a Hermitian block requires.  Fourth, standard phase-factor solvers
+take Chebyshev coefficients as input and remain numerically stable at large
+degrees \citep{Dong2021}, so the same coefficients serve the classical
+compilation of the masks and the synthesis of the phase sequence.  The global
+and levelwise rules use the same construction and differ only through
+$\gamma$.
+
+We take $P_d$ to be the
+truncated odd Chebyshev expansion of $\operatorname{erf}(kx)$ with
+$k=\operatorname{erfc}^{-1}(\delta/3)/\gamma$, so that
+$|\operatorname{erf}(kx)-\sgn x|\le\delta/3$ for $|x|\ge\gamma$.
+Coefficients are computed by a discrete cosine transform on at least
+$8(16k+64)$ Chebyshev nodes.  The degree $d$ is the smallest odd integer whose
+coefficient tail sum is below $\delta/3$.  We then divide by $1+\delta/3$,
+which guarantees $|P_d|\le1$ on $[-1,1]$.  With $\delta=10^{-3}$, the
+observed maximum of $|P_d-1|$ on $[\gamma,1]$ is $5.8$--$6.0\times10^{-4}$.
+The degree obeys $d\approx11.4/\gamma$ for
+$\gamma\in[2\times10^{-4},5\times10^{-2}]$.  Minimax constructions can
+reduce the constant.  Polynomials are evaluated by the Chebyshev three-term
+recurrence.
+
+\section{A coherent MAD extension}
+\label{app:coherent-mad}
+
+The threshold circuit analyzed in the main text estimates the noise scale
+from the energy in the finest detail band. In normalized coordinates this
+estimate is $\widehat\sigma_{\mathrm{E}}^2/\|y\|_2^2=p_F/M$, where
+$p_F=\sum_{i\in F}|a_i|^2$, $a_i=d_i/\|y\|_2$, and $M=|F|$. The
+threshold block uses $p_F$ directly, which is why the circuit can form its
+cutoff with one load and one inverse load per block query. For centered
+Gaussian coefficients in a noise-only finest band, the energy estimate is
+the maximum-likelihood estimate of $\sigma^2$. Its role in the circuit
+comes from the quadratic energy identity. A median-based estimate would
+require an additional coherent subroutine. The construction below
+specifies a possible extension. The circuit and resource estimates in the
+main text use the energy estimate, and the reported MAD benchmarks compute
+the scale classically.
+
+\subsection{Normalized MAD as a rank statistic}
+
+For wavelet denoising with centered Gaussian noise, the finest-band scale
+estimate of \citet{DJ1994} is
+$\widehat\sigma_{\rm MAD}=\operatorname{median}_{i\in F}|d_i|/q_G$ with
+$q_G=\Phi^{-1}(3/4)$. Define $x_i=|a_i|$ and let $\mu_F$
+be the median of $\{x_i:i\in F\}$. The normalized MAD scale is
+$s_F=\mu_F/q_G$. The hard decision at level $\ell(i)$ is then
+$$
+|d_i|>\widehat\sigma_{\rm MAD}t_{\ell(i)}
+\quad\Longleftrightarrow\quad
+|a_i|^2>t_{\ell(i)}^2 s_F^2 .
+$$
+The overall norm cancels from the comparison, and one shared MAD can be
+used with either common or level-dependent $t_\ell$. For even $M$, the
+usual numerical median is the average of the two central ordered
+magnitudes. A coherent implementation seeking to match the benchmark
+convention should find both central order statistics and average them
+before squaring. Finding their squared magnitudes, averaging those
+squares, and then using the result would give a different cutoff.
+
+\subsection{Coherent evaluation of a trial rank}
+
+A rank estimator should sample indices uniformly in $F$. Direct
+measurement of the wavelet state would instead weight index $i$ by
+$|a_i|^2$. Let
+$$
+F_M(u)=\frac{1}{M}\sum_{i\in F}\mathbf{1}\{x_i\le u\}
+$$
+be the empirical distribution of the normalized magnitudes. A trial-rank
+query for a value $u$ proceeds in three coherent stages.  First, prepare the
+index register in $\frac{1}{\sqrt M}\sum_{i\in F}|i\rangle$ and, controlled
+by $i$, apply the wavelet-state loader to a fresh work register and XOR it
+with the index so that the probability of zero on the work register is
+$|a_i|^2$ in index sector $i$.  Second, apply coherent amplitude estimation
+and reversible arithmetic to store an approximation to $x_i$ (for instance
+via $\arcsin|a_i|$) in a value register without measuring the index or the
+estimate, compare the magnitude register with the trial value $u$, and mark
+the accepting branch.  Third, apply amplitude estimation with this mark as
+the good event, storing the result in a rank register \citep{Brassard2002};
+for exact inner comparisons, the probability of the mark is $F_M(u)$, and
+both the inner and outer estimation procedures and their inverses use the
+repeatable wavelet-state loader.
+
+The trial-rank circuit includes the comparison workspace and estimation
+registers in the good-event preparation. For an inner estimator whose
+magnitude error is at most $\eta_x$ with probability at least $1-\alpha$,
+uniformly in $i$, the actual marking probability $p(u)$ satisfies
+$$
+F_M(u-\eta_x)-\alpha
+\;\le\;p(u)\;\le\;
+F_M(u+\eta_x)+\alpha .
+$$
+Indeed, a good estimate for $x_i\le u-\eta_x$ is always marked, and a good
+estimate for $x_i>u+\eta_x$ is never marked. The outer estimator adds its
+own probability error to these bounds. A reversible search on a
+fixed-point threshold grid can use the bounds to bracket the central
+order statistics, retaining its comparison history for uncomputation.
+A comparison whose rank interval contains the target rank requires
+finer precision or a declared stopping rule. Repeated or nearly tied
+values require a tie convention and appropriate margins. A rank guarantee
+alone does not imply small error in the median value when there is a
+large gap between the relevant ordered magnitudes.
+
+\subsection{Applying the mask with a computed MAD scale}
+
+After computing an estimate $\widehat s_F$ into a quantum register, the
+threshold block must accept that register as a control. One way to adapt
+Proposition~\ref{prop:block} is to replace its rotation table by a
+reversibly evaluated function. For detail index $i$, loader index $k$, and
+a represented scale value $s$, set
+$$
+g(i,k;s)=
+\frac{\mathbf{1}\{i=k\}-t_{\ell(i)}^2s^2-\eta}{L_{\rm MAD}},
+$$
+where $\eta$ is the chosen comparison shift and $L_{\rm MAD}$ is fixed to
+bound the table in absolute value by one over the supported register
+range. The controlled load--rotate--unload block then has selected
+diagonal entry
+$$
+\beta_i(s)=
+\sum_k|a_k|^2g(i,k;s)
+=\frac{|a_i|^2-t_{\ell(i)}^2s^2-\eta}{L_{\rm MAD}} .
+$$
+It uses a scale-controlled rotation, whereas the energy construction
+uses rotations fixed by coefficient equality and band membership.
+The QSVT sign approximation and the protected scaling coefficients can
+otherwise be treated as in the main construction. The inverse scale
+computation is applied after the controlled mask. In the ideal
+deterministic-scale limit this returns the scale workspace to zero.
+With approximate coherent estimates one must account for any residual
+correlation of the estimator workspace with the signal and include the
+appropriate work state in the success test.
+
+For a scale error $|\widehat s_F-s_F|\le\eta_s$, the change in squared
+normalized cutoff at level $\ell$ is at most
+$$
+t_\ell^2\,\eta_s(2s_F+\eta_s).
+$$
+The corresponding perturbation of the signed gap, divided by
+$L_{\rm MAD}$, should be budgeted together with the polynomial transition
+width. This matters most for coefficients near the cutoff, for which a
+small scale error can change the hard decision. An end-to-end MAD circuit
+would therefore need a rank and value precision analysis, a bound on
+workspace leakage after uncomputation, and a loader-query budget for
+scale estimation and the mask. These costs are separate from the
+one-loader-pair threshold block of the energy-based construction.
+
+\section{Reproducibility}
+\label{app:repro}
+
+The notebook \texttt{QThresh10\_loader\_only.ipynb} reproduces the degree-five
+loader-only check in Section~\ref{sec:toy}. It uses seed $20261127$ for the
+Doppler noise draw.
+
+The script \texttt{qthresh10\_experiments.py} produces the numerical results for
+Tables~\ref{tab:resources}, \ref{tab:toy-current}, \ref{tab:dj-current}
+and~\ref{tab:n512}. The notebooks \texttt{QThresh10\_toy.ipynb} and
+\texttt{QThresh10\_DJ\_levelwise.ipynb} use the same benchmark code to produce
+Figures~\ref{fig:toy} and~\ref{fig:signals}. In each benchmark, $c=1.6$ and
+$\log$ denotes the natural logarithm. The eight-point example uses seed $3$
+for the $10^5$ Aer shots per rule. At both Donoho--Johnstone sizes, signal
+index $k=0,1,2,3$ uses seed $20261127+k$ for additive noise. At $N=1024$,
+the sampled energy-based runs use $10^6$ shots per rule with seed
+$20261227+k$. All rules and scale estimates within a signal share its
+noisy input.
+
+%=====================================================================
+\begin{thebibliography}{99}
+\bibitem[Aaronson(2015)]{Aaronson2015}
+Aaronson, S. (2015). Read the fine print. \emph{Nature Physics}, 11, 291--293.
+
+\bibitem[Abramovich et al.(1998)]{ASS1998}
+Abramovich, F., Sapatinas, T., and Silverman, B. W. (1998). Wavelet
+thresholding via a Bayesian approach. \emph{Journal of the Royal Statistical
+Society, Series B}, 60, 725--749.
+
+\bibitem[Bagherimehrab and Aspuru-Guzik(2024)]{BagherimehrabAspuruGuzik2024}
+Bagherimehrab, M. and Aspuru-Guzik, A. (2024). Efficient quantum algorithm
+for all quantum wavelet transforms. \emph{Quantum Science and Technology}, 9,
+035010.
+
+\bibitem[Brassard et al.(2002)]{Brassard2002}
+Brassard, G., H{\o}yer, P., Mosca, M., and Tapp, A. (2002). Quantum amplitude
+amplification and estimation. \emph{Contemporary Mathematics}, 305, 53--74.
+
+\bibitem[Daubechies(1992)]{Daubechies1992}
+Daubechies, I. (1992). \emph{Ten Lectures on Wavelets}. SIAM, Philadelphia.
+
+\bibitem[Dong et al.(2021)]{Dong2021}
+Dong, Y., Meng, X., Whaley, K. B., and Lin, L. (2021). Efficient phase-factor
+evaluation in quantum signal processing. \emph{Physical Review A}, 103, 042419.
+
+\bibitem[Donoho and Johnstone(1994)]{DJ1994}
+Donoho, D. L. and Johnstone, I. M. (1994). Ideal spatial adaptation by wavelet
+shrinkage. \emph{Biometrika}, 81(3), 425--455.
+
+\bibitem[Donoho and Johnstone(1995)]{DonohoJohnstone1995}
+Donoho, D. L. and Johnstone, I. M. (1995). Adapting to unknown smoothness via
+wavelet shrinkage. \emph{Journal of the American Statistical Association},
+90, 1200--1224.
+
+\bibitem[Donoho(1995)]{Donoho1995}
+Donoho, D. L. (1995). De-noising by soft-thresholding. \emph{IEEE Transactions
+on Information Theory}, 41(3), 613--627.
+
+\bibitem[Fijany and Williams(1998)]{FijanyWilliams1998}
+Fijany, A. and Williams, C. P. (1998). Quantum wavelet transforms: fast
+algorithms and complete circuits. In \emph{Quantum Computing and Quantum
+Communications}, Lecture Notes in Computer Science 1509, 10--33. Springer.
+
+% TODO: update authors and status of the FullQBAMS companion paper.
+
+\bibitem[FullQBAMS(2026)]{FullQBAMS2026}
+FullQBAMS (2026). Coherent Bayesian wavelet shrinkage with in-circuit
+attenuation. Manuscript in preparation.
+
+\bibitem[Gao and Bruce(1997)]{GaoBruce1997}
+Gao, H.-Y. and Bruce, A. G. (1997). WaveShrink with firm shrinkage.
+\emph{Statistica Sinica}, 7, 855--874.
+
+\bibitem[Gao(1998)]{Gao1998}
+Gao, H.-Y. (1998). Wavelet shrinkage denoising using the non-negative garrote.
+\emph{Journal of Computational and Graphical Statistics}, 7, 469--488.
+
+\bibitem[Gily\'en et al.(2019)]{GSLW2019}
+Gily\'en, A., Su, Y., Low, G. H., and Wiebe, N. (2019). Quantum singular value
+transformation and beyond: exponential improvements for quantum matrix
+arithmetics. In \emph{Proceedings of the 51st ACM STOC}, 193--204.
+
+\bibitem[Guo et al.(2024)]{Guo2024}
+Guo, N., Mitarai, K., and Fujii, K. (2024). Nonlinear transformation of complex
+amplitudes via quantum singular value transformation. \emph{Physical Review
+Research}, 6, 043227.
+
+\bibitem[H{\o}yer(1997)]{Hoyer1997}
+H{\o}yer, P. (1997). Efficient quantum transforms. arXiv:quant-ph/9702028.
+
+\bibitem[Klappenecker(1999)]{Klappenecker1999}
+Klappenecker, A. (1999). Wavelets and wavelet packets on quantum computers.
+In \emph{Wavelet Applications in Signal and Image Processing VII}, Proc.\ SPIE
+3813, 703--713.
+
+\bibitem[Li et al.(2018)]{LiEtAl2018}
+Li, H.-S., Fan, P., Xia, H.-Y., Song, S., and He, X. (2018). The multi-level
+and multi-dimensional quantum wavelet packet transforms. \emph{Scientific
+Reports}, 8, 13884.
+
+\bibitem[Low and Chuang(2019)]{LowChuang2019}
+Low, G. H. and Chuang, I. L. (2019). Hamiltonian simulation by qubitization.
+\emph{Quantum}, 3, 163.
+
+\bibitem[Martyn et al.(2021)]{Martyn2021}
+Martyn, J. M., Rossi, Z. M., Tan, A. K., and Chuang, I. L. (2021). Grand
+unification of quantum algorithms. \emph{PRX Quantum}, 2, 040203.
+
+\bibitem[M{\"o}tt{\"o}nen et al.(2005)]{Mottonen2005}
+M{\"o}tt{\"o}nen, M., Vartiainen, J. J., Bergholm, V., and Salomaa, M. M.
+(2005). Transformation of quantum states using uniformly controlled rotations.
+\emph{Quantum Information and Computation}, 5(6), 467--473.
+
+\bibitem[Nakahira(2021)]{Nakahira2021}
+Nakahira, K. (2021). Efficient implementation of quantum orthogonal wavelet
+transforms and their undecimated versions. \emph{Tamagawa University Quantum
+ICT Research Institute Bulletin}, 11(1), 7--12.
+
+\bibitem[Nayak and Wu(1999)]{NayakWu1999}
+Nayak, A. and Wu, F. (1999). The quantum query complexity of approximating
+the median and related statistics. In \emph{Proceedings of the 31st ACM
+STOC}, 384--393.
+
+\bibitem[Rattew and Rebentrost(2023)]{RattewRebentrost2023}
+Rattew, A. G. and Rebentrost, P. (2023). Non-linear transformations of quantum
+amplitudes: exponential improvement, generalization, and applications.
+arXiv:2309.09839.
+
+\bibitem[Rossi and Chuang(2022)]{RossiChuang2022}
+Rossi, Z. M. and Chuang, I. L. (2022). Multivariable quantum signal
+processing (M-QSP): prophecies of the two-headed oracle. \emph{Quantum}, 6,
+811.
+
+\bibitem[Shende et al.(2006)]{Shende2006}
+Shende, V. V., Bullock, S. S., and Markov, I. L. (2006). Synthesis of
+quantum-logic circuits. \emph{IEEE Transactions on Computer-Aided Design of
+Integrated Circuits and Systems}, 25(6), 1000--1010.
+
+\bibitem[Vidakovic(1998)]{Vidakovic1998}
+Vidakovic, B. (1998). Nonlinear wavelet shrinkage with Bayes rules and Bayes
+factors. \emph{Journal of the American Statistical Association}, 93,
+173--179.
+
+\bibitem[Vidakovic(1999)]{Vidakovic1999}
+Vidakovic, B. (1999). \emph{Statistical Modeling by Wavelets}. Wiley, New York.
+
+\bibitem[Vidakovic(2025)]{Vidakovic2025}
+Vidakovic, B. (2025). Quantum framework for wavelet shrinkage.
+arXiv:2511.19855.
+
+\bibitem[Vidakovic(2025b)]{Vidakovic2025QNDWT}
+Vidakovic, B. (2025b). Quantum nondecimated wavelet transform: theory,
+circuits, and applications. arXiv:2512.21478.
+
+\bibitem[Yoder et al.(2014)]{YoderLowChuang2014}
+Yoder, T. J., Low, G. H., and Chuang, I. L. (2014). Fixed-point quantum
+search with an optimal number of queries. \emph{Physical Review Letters},
+113, 210501.
+
+\end{thebibliography}
+
+\end{document}
