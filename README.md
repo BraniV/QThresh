@@ -1,4 +1,4 @@
-# QThresh10
+# QThresh
 
 Reproducibility package for **Signal In, Denoised Signal Out: Quantum Wavelet Hard Thresholding with a Data-Generated Kraus Mask**, by Brani Vidakovic, Department of Statistics, Texas A&M University. The included manuscript is the December 2026 QThresh10 draft.
 
